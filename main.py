@@ -1,0 +1,270 @@
+import asyncio
+import os
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+import ccxt.async_support as ccxt
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+APP_NAME = "AI Crypto Hunter - LBank"
+SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
+MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
+RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
+
+app = FastAPI(title=APP_NAME, version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+exchange = None
+exchange_lock = asyncio.Lock()
+
+
+async def get_exchange():
+    global exchange
+    async with exchange_lock:
+        if exchange is None:
+            exchange = ccxt.lbank({
+                "enableRateLimit": True,
+                "timeout": 20000,
+                "options": {"defaultType": "swap"},
+            })
+            await exchange.load_markets()
+        return exchange
+
+
+def num(value, default=0.0):
+    try:
+        x = float(value)
+        return x if x == x and abs(x) != float("inf") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def ema(values, period):
+    if len(values) < period:
+        return None
+    alpha = 2.0 / (period + 1.0)
+    out = values[0]
+    for v in values[1:]:
+        out = alpha * v + (1 - alpha) * out
+    return out
+
+
+def rsi(values, period=14):
+    if len(values) < period + 1:
+        return None
+    gains, losses = [], []
+    for i in range(1, len(values)):
+        d = values[i] - values[i - 1]
+        gains.append(max(d, 0))
+        losses.append(max(-d, 0))
+    avg_gain = sum(gains[-period:]) / period
+    avg_loss = sum(losses[-period:]) / period
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return 100 - 100 / (1 + rs)
+
+
+def atr(candles, period=14):
+    if len(candles) < period + 1:
+        return None
+    trs = []
+    for i in range(1, len(candles)):
+        high, low, prev_close = candles[i][2], candles[i][3], candles[i-1][4]
+        trs.append(max(high-low, abs(high-prev_close), abs(low-prev_close)))
+    return sum(trs[-period:]) / period
+
+
+def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt):
+    # Each candle: [timestamp, open, high, low, close, volume]
+    if min(len(c15), len(c1h), len(c4h)) < 60:
+        return None
+
+    close15 = [x[4] for x in c15]
+    close1h = [x[4] for x in c1h]
+    close4h = [x[4] for x in c4h]
+    last = close15[-1]
+    if last <= 0:
+        return None
+
+    e20_1h, e50_1h = ema(close1h[-80:], 20), ema(close1h[-100:], 50)
+    e20_4h, e50_4h = ema(close4h[-80:], 20), ema(close4h[-100:], 50)
+    r = rsi(close15)
+    a = atr(c15)
+    if None in (e20_1h, e50_1h, e20_4h, e50_4h, r, a) or a <= 0:
+        return None
+
+    volumes = [num(x[5]) for x in c15]
+    avg_vol = sum(volumes[-21:-1]) / 20
+    vol_ratio = volumes[-1] / avg_vol if avg_vol > 0 else 0
+
+    # Ignore the current candle for swing references to reduce repainting.
+    lookback = c15[-21:-1]
+    prior_high = max(x[2] for x in lookback)
+    prior_low = min(x[3] for x in lookback)
+    candle = c15[-1]
+    close = candle[4]
+    bullish_sweep = candle[3] < prior_low and close > prior_low
+    bearish_sweep = candle[2] > prior_high and close < prior_high
+    bullish_break = close > prior_high
+    bearish_break = close < prior_low
+
+    trend_long = e20_1h > e50_1h and e20_4h > e50_4h and last > e20_1h
+    trend_short = e20_1h < e50_1h and e20_4h < e50_4h and last < e20_1h
+
+    long_points = 0
+    short_points = 0
+    long_reasons, short_reasons = [], []
+    if trend_long:
+        long_points += 25; long_reasons.append("روند ۱ و ۴ ساعته صعودی")
+    if trend_short:
+        short_points += 25; short_reasons.append("روند ۱ و ۴ ساعته نزولی")
+    if bullish_sweep:
+        long_points += 25; long_reasons.append("جمع‌آوری نقدینگی زیر کف قبلی")
+    if bearish_sweep:
+        short_points += 25; short_reasons.append("جمع‌آوری نقدینگی بالای سقف قبلی")
+    if bullish_break:
+        long_points += 15; long_reasons.append("شکست سقف محدوده اخیر")
+    if bearish_break:
+        short_points += 15; short_reasons.append("شکست کف محدوده اخیر")
+    if vol_ratio >= 1.5:
+        if close >= candle[1]:
+            long_points += 15; long_reasons.append("افزایش حجم در کندل صعودی")
+        else:
+            short_points += 15; short_reasons.append("افزایش حجم در کندل نزولی")
+    if r >= 52:
+        long_points += 10; long_reasons.append(f"RSI مناسب خرید ({r:.1f})")
+    if r <= 48:
+        short_points += 10; short_reasons.append(f"RSI مناسب فروش ({r:.1f})")
+    if close > e20_1h:
+        long_points += 10
+    if close < e20_1h:
+        short_points += 10
+
+    direction = "LONG" if long_points >= short_points else "SHORT"
+    score = max(long_points, short_points)
+    reasons = long_reasons if direction == "LONG" else short_reasons
+
+    # Conservative filter: no signal unless score and trend/sweep evidence agree.
+    if score < 60 or not reasons:
+        return None
+    if direction == "LONG" and not (trend_long or bullish_sweep):
+        return None
+    if direction == "SHORT" and not (trend_short or bearish_sweep):
+        return None
+
+    stop_distance = max(a * 1.2, last * 0.0025)
+    stop_pct = stop_distance / last
+    if stop_pct > 0.012:
+        return None
+    entry = last
+    stop = entry - stop_distance if direction == "LONG" else entry + stop_distance
+    target1 = entry + stop_distance if direction == "LONG" else entry - stop_distance
+    target2 = entry + 2 * stop_distance if direction == "LONG" else entry - 2 * stop_distance
+    position_notional = risk_usdt / stop_pct if stop_pct > 0 else 0
+    ticker_turnover = num(ticker.get("quoteVolume") or ticker.get("quoteVolume24h"))
+    return {
+        "symbol": symbol,
+        "direction": direction,
+        "score": min(score, 100),
+        "entry": round(entry, 10),
+        "stop_loss": round(stop, 10),
+        "take_profit_1": round(target1, 10),
+        "take_profit_2": round(target2, 10),
+        "risk_usdt": round(risk_usdt, 2),
+        "stop_percent": round(stop_pct * 100, 3),
+        "suggested_notional_usdt": round(position_notional, 2),
+        "rsi_15m": round(r, 1),
+        "volume_ratio": round(vol_ratio, 2),
+        "turnover_24h_usdt": round(ticker_turnover, 2),
+        "reasons": reasons,
+        "candle_time": int(candle[0]),
+        "status": "تحلیلی؛ نیازمند تأیید و ورود دستی",
+    }
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "service": APP_NAME, "time": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/config")
+async def config():
+    return {
+        "exchange": "LBank",
+        "market_type": "USDT-margined perpetual swaps",
+        "timeframes": ["15m", "1h", "4h"],
+        "default_capital_usdt": 500,
+        "default_risk_usdt": RISK_USDT_DEFAULT,
+        "scan_limit": SCAN_LIMIT,
+        "execution": "signals_only",
+    }
+
+
+@app.get("/api/signals")
+async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
+    if risk_usdt <= 0 or risk_usdt > 5:
+        raise HTTPException(400, "risk_usdt must be between 0 and 5 USDT")
+    try:
+        ex = await get_exchange()
+        markets = ex.markets or {}
+        swaps = [
+            (s, m) for s, m in markets.items()
+            if m.get("swap") and m.get("quote") == "USDT" and m.get("active", True)
+        ]
+        tickers = await ex.fetch_tickers()
+        ranked = []
+        for symbol, market in swaps:
+            t = tickers.get(symbol) or {}
+            turnover = num(t.get("quoteVolume"))
+            last = num(t.get("last"))
+            if last > 0 and turnover >= MIN_TURNOVER_USDT:
+                ranked.append((turnover, symbol, t))
+        ranked.sort(reverse=True)
+        selected = ranked[:max(5, min(SCAN_LIMIT, 100))]
+        sem = asyncio.Semaphore(5)
+
+        async def scan(item):
+            turnover, symbol, ticker = item
+            async with sem:
+                try:
+                    c15, c1h, c4h = await asyncio.gather(
+                        ex.fetch_ohlcv(symbol, "15m", limit=100),
+                        ex.fetch_ohlcv(symbol, "1h", limit=100),
+                        ex.fetch_ohlcv(symbol, "4h", limit=100),
+                    )
+                    return analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
+                except Exception:
+                    return None
+
+        results = await asyncio.gather(*(scan(x) for x in selected))
+        found = [x for x in results if x]
+        found.sort(key=lambda x: (x["score"], x["turnover_24h_usdt"]), reverse=True)
+        return {
+            "exchange": "LBank",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "total_active_usdt_swaps": len(swaps),
+            "liquid_markets_considered": len(selected),
+            "signals_found": len(found),
+            "risk_usdt": risk_usdt,
+            "signals": found[:max(1, min(limit, 50))],
+            "note": "این خروجی سیگنال تحلیلی است، نه تضمین سود یا سفارش معاملاتی. داده‌های کندلی و حجم باید پیش از ورود در صرافی بررسی شوند.",
+        }
+    except Exception as e:
+        raise HTTPException(502, f"LBank market data unavailable: {type(e).__name__}: {str(e)[:180]}")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    global exchange
+    if exchange is not None:
+        await exchange.close()
+        exchange = None
