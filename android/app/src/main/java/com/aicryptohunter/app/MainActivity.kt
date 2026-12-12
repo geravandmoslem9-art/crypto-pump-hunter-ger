@@ -282,7 +282,7 @@ val candidates = (0 until tickers.length())
 
     val results = ArrayList<Signal>(); var technicalOk = 0
     candidates.forEach { ticker ->
-        val symbol = ticker.optString("symbol")
+        val symbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
         try {
             val c15 = loadCandles(symbol, "15m"); val c1h = loadCandles(symbol, "1h")
             val tech = technicalSignal(symbol, c15, c1h)
