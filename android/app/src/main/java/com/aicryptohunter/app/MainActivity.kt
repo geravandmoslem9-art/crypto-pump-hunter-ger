@@ -309,7 +309,9 @@ results.add(combined.copy(qualified = qualified, decisionReason = decision))
         } catch (e: Exception) { errors.add("$symbol: ${e.message ?: "خطای تحلیل"}") }
     }
     val techStatus = "${candidates.size} بازار بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
-    val status = "اسکن تمام شد؛ ${results.size} سیگنال با امتیاز حداقل $MIN_SIGNAL_SCORE از ۱۰۰"
+    val qualifiedCount = results.count { it.qualified }
+val preliminaryCount = results.size - qualifiedCount
+val status = "اسکن تمام شد؛ $qualifiedCount سیگنال واجد شرایط اولیه و $preliminaryCount فرصت زیر حد نصاب"
     return ScanReport(results.sortedByDescending { it.score }, status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8))
 }
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
