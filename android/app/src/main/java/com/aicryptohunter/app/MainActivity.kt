@@ -156,18 +156,30 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 private fun fetchNews(): List<Article> {
     return emptyList()
-    private fun fetchWhales(): List<WhaleEvent> {
 }
-    val root = getJson("$WHALES/v1/movements?minUsd=100000&limit=100", mapOf("X-Blockmetric-Access" to "public"))
+
+private fun fetchWhales(): List<WhaleEvent> {
+    val root = getJson(
+        "$WHALES/v1/movements?minUsd=100000&limit=100",
+        mapOf("X-Blockmetric-Access" to "public")
+    )
     val rows = arrayAt(root, "data", "movements", "results") ?: JSONArray()
+
     return (0 until rows.length()).mapNotNull { i ->
         val x = rows.optJSONObject(i) ?: return@mapNotNull null
         val asset = x.optString("asset").uppercase(Locale.US)
         if (asset.isBlank()) return@mapNotNull null
-        WhaleEvent(asset, x.optString("type").lowercase(Locale.US), number(x, "usd", "amountUsd", "valueUsd"),
-            x.optString("title"), x.optJSONObject("details")?.toString() ?: x.optString("details"))
+
+        WhaleEvent(
+            asset,
+            x.optString("type").lowercase(Locale.US),
+            number(x, "usd", "amountUsd", "valueUsd"),
+            x.optString("title"),
+            x.optJSONObject("details")?.toString() ?: x.optString("details")
+        )
     }
 }
+
 private val positiveWords = listOf("partnership", "adoption", "integration", "launch", "approved", "approval", "etf inflow", "listing", "upgrade", "buyback", "bullish", "funding", "investment", "mainnet", "inflow")
 private val negativeWords = listOf("hack", "exploit", "lawsuit", "sued", "delist", "delisting", "investigation", "outage", "insolvency", "bankrupt", "unlock", "dump", "bearish", "breach", "drained", "warning")
 private fun newsScore(asset: String, articles: List<Article>): Pair<Int?, List<String>> {
