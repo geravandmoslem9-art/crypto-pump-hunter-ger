@@ -48,7 +48,6 @@ private data class Signal(// Add preliminary signal fields
     val qualified: Boolean = false,
     val decisionReason: String = ""
 )
-)
 private data class ScanReport(
     val signals: List<Signal>, val status: String, val technicalStatus: String,
     val whaleStatus: String, val newsStatus: String, val checked: Int, val errors: List<String>
