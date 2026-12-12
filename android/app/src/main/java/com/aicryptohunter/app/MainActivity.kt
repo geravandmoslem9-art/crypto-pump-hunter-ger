@@ -360,6 +360,8 @@ private fun HunterScreen() {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text("${s.symbol} | ${s.side}", style = MaterialTheme.typography.titleLarge)
+                        Text(if (s.qualified) "سیگنال واجد شرایط اولیه" else "فرصت اولیه؛ هنوز تأیید نشده")
+Text(s.decisionReason, style = MaterialTheme.typography.bodySmall)
                         Text("امتیاز ترکیبی: ${s.score}/100 | تکنیکال: ${s.technical}/100")
                         Text("نهنگ: ${s.whale?.toString() ?: "داده مرتبط نیست"} | خبر: ${s.news?.toString() ?: "خبر مرتبط نیست"}")
                         Text("ورود تحلیلی: ${fmt(s.entry)}")
