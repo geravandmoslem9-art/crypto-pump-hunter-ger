@@ -156,6 +156,7 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 private fun fetchNews(): List<Article> {
     return emptyList()
+    private fun fetchWhales(): List<WhaleEvent> {
 }
     val root = getJson("$WHALES/v1/movements?minUsd=100000&limit=100", mapOf("X-Blockmetric-Access" to "public"))
     val rows = arrayAt(root, "data", "movements", "results") ?: JSONArray()
