@@ -70,8 +70,10 @@ private fun http(method: String, url: String, body: JSONObject? = null, headers:
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
         if (code !in 200..299) throw IllegalStateException("HTTP $code: ${text.take(240)}")
         return text
-    } finally { conn.disconnect() }
-private fun lbankPost(path: String, body: JSONObject): JSONObject {
+        } finally { conn.disconnect() }
+}
+
+private fun lbankPost
     val timestamp = (System.currentTimeMillis() * 1_000_000L).toString()
     return JSONObject(
         http(
