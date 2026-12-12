@@ -68,7 +68,17 @@ private fun http(method: String, url: String, body: JSONObject? = null, headers:
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw IllegalStateException("HTTP $code: ${text.take(240)}")
+        
+if (code !in 200..299) {
+    val contentType = conn.getHeaderField("Content-Type") ?: "نامشخص"
+    val server = conn.getHeaderField("Server") ?: "نامشخص"
+    val preview = text.replace(Regex("\\s+"), " ").take(500)
+
+    throw IllegalStateException(
+        "API_ERROR | URL=$url | HTTP=$code | TYPE=$contentType | SERVER=$server | BODY=$preview"
+    )
+}
+
         return text
         } finally { conn.disconnect() }
 }
