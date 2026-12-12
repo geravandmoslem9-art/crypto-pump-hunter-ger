@@ -13,143 +13,326 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
 
-private const val API = "https://openapi.lbank.com"
-data class Candle(val time: Long, val high: Double, val low: Double, val close: Double, val volume: Double)
-data class Signal(val symbol: String, val side: String, val score: Int, val entry: Double, val stop: Double, val tp1: Double, val tp2: Double, val reasons: String, val volRatio: Double)
+/*
+ * AI Crypto Hunter - single-file Android prototype.
+ * Sources: public LBank market data, Free Crypto News, Blockmetric public movements.
+ * This app does NOT place orders. Signals are experimental and must be paper-tested.
+ */
+private const val LBANK = "https://openapi.lbank.com"
+private const val NEWS = "https://cryptocurrency.cv"
+private const val WHALES = "https://api.blockmetric.io"
+private const val MIN_TURNOVER_USDT = 100000.0
+private const val MAX_CANDIDATES = 12
+private const val MIN_SIGNAL_SCORE = 68
 
-private fun post(path: String, body: JSONObject): JSONObject {
-    val c = URL(API + path).openConnection() as HttpURLConnection
-    c.requestMethod = "POST"
-    c.connectTimeout = 15000
-    c.readTimeout = 15000
-    c.doOutput = true
-    c.setRequestProperty("Content-Type", "application/json")
-    c.setRequestProperty("ex-timestamp", System.currentTimeMillis().toString() + "000000")
+private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
+private data class Article(val title: String, val description: String, val url: String, val source: String, val published: String) {
+    val text: String get() = "$title $description".lowercase(Locale.US)
+}
+private data class WhaleEvent(val asset: String, val type: String, val usd: Double, val title: String, val details: String) {
+    val text: String get() = "$type $title $details".lowercase(Locale.US)
+}
+private data class Signal(
+    val symbol: String, val side: String, val score: Int, val entry: Double, val stop: Double,
+    val target1: Double, val target2: Double, val technical: Int, val whale: Int?, val news: Int?,
+    val volumeRatio: Double, val rsi: Double, val reasons: List<String>, val completeness: String
+)
+private data class ScanReport(
+    val signals: List<Signal>, val status: String, val technicalStatus: String,
+    val whaleStatus: String, val newsStatus: String, val checked: Int, val errors: List<String>
+)
+private data class MarketContext(val ticker: JSONObject, val candles15: List<Candle>, val candles1h: List<Candle>)
+
+private fun http(method: String, url: String, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): String {
+    val conn = (URL(url).openConnection() as HttpURLConnection)
     try {
-        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
-        val result = JSONObject(stream.bufferedReader().use { it.readText() })
-        if (result.optInt("code", 200) != 200) error(result.optString("message", "API error"))
-        return result
-    } finally { c.disconnect() }
+        conn.requestMethod = method
+        conn.connectTimeout = 15000
+        conn.readTimeout = 20000
+        conn.setRequestProperty("Accept", "application/json")
+        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+        if (body != null) {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) throw IllegalStateException("HTTP $code: ${text.take(240)}")
+        return text
+    } finally { conn.disconnect() }
 }
-private fun list(root: JSONObject): org.json.JSONArray {
-    return root.optJSONObject("data")?.optJSONArray("list") ?: error("پاسخ API فاقد فهرست داده است")
+private fun lbankPost(path: String, body: JSONObject): JSONObject = JSONObject(http("POST", LBANK + path, body))
+private fun getJson(url: String, headers: Map<String, String> = emptyMap()): JSONObject = JSONObject(http("GET", url, null, headers))
+private fun number(o: JSONObject, vararg keys: String): Double {
+    for (key in keys) {
+        val raw = o.opt(key)
+        val v = when (raw) { is Number -> raw.toDouble(); is String -> raw.toDoubleOrNull(); else -> null }
+        if (v != null && v.isFinite()) return v
+    }
+    return 0.0
 }
-private fun num(o: JSONObject, key: String): Double = o.optString(key).toDoubleOrNull() ?: 0.0
-private fun getCandles(symbol: String, interval: String): List<Candle> {
-    val req = JSONObject().put("category","linear").put("symbol",symbol).put("interval",interval).put("limit",100)
-    val rows = list(post("/api/v3/market/kline", req))
+private fun arrayAt(root: JSONObject, vararg paths: String): JSONArray? {
+    for (path in paths) {
+        var cur: Any? = root
+        for (part in path.split('.')) cur = (cur as? JSONObject)?.opt(part)
+        if (cur is JSONArray) return cur
+    }
+    return null
+}
+private fun dataList(root: JSONObject): JSONArray = arrayAt(root, "data.list", "data", "list")
+    ?: throw IllegalStateException("پاسخ LBank فهرست داده ندارد: ${root.toString().take(180)}")
+
+private fun loadCandles(symbol: String, interval: String): List<Candle> {
+    val req = JSONObject().put("category", "linear").put("symbol", symbol).put("interval", interval).put("limit", 120)
+    val rows = dataList(lbankPost("/api/v3/market/kline", req))
+    val out = ArrayList<Candle>()
+    for (i in 0 until rows.length()) {
+        val x = rows.optJSONObject(i) ?: continue
+        val time = number(x, "timestamp", "time", "ts").toLong()
+        val close = number(x, "close", "c")
+        if (time > 0 && close > 0) out.add(Candle(time, number(x, "open", "o"), number(x, "high", "h"), number(x, "low", "l"), close, number(x, "qty", "volume", "vol")))
+    }
+    val sorted = out.sortedBy { it.time }
+    // Exclude the newest, potentially still-forming candle from indicator calculations.
+    return if (sorted.size > 1) sorted.dropLast(1) else sorted
+}
+private fun ema(values: List<Double>, period: Int): Double {
+    if (values.size < period) return 0.0
+    val k = 2.0 / (period + 1.0)
+    var result = values.take(period).average()
+    for (v in values.drop(period)) result = v * k + result * (1.0 - k)
+    return result
+}
+private fun rsi(values: List<Double>, period: Int = 14): Double {
+    if (values.size <= period) return 50.0
+    val changes = values.zipWithNext { a, b -> b - a }.takeLast(period)
+    val gains = changes.filter { it > 0 }.sum() / period
+    val losses = -changes.filter { it < 0 }.sum() / period
+    if (losses == 0.0) return if (gains == 0.0) 50.0 else 100.0
+    val rs = gains / losses
+    return 100.0 - 100.0 / (1.0 + rs)
+}
+private fun atr(c: List<Candle>, period: Int = 14): Double {
+    if (c.size < period + 1) return 0.0
+    val tr = c.takeLast(period + 1).zipWithNext { prev, cur ->
+        max(cur.high - cur.low, max(abs(cur.high - prev.close), abs(cur.low - prev.close)))
+    }
+    return tr.average()
+}
+private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
+
+private fun fetchNews(): List<Article> {
+    val root = getJson("$NEWS/api/news")
+    val rows = arrayAt(root, "articles", "data", "results", "news") ?: JSONArray()
     return (0 until rows.length()).mapNotNull { i ->
         val x = rows.optJSONObject(i) ?: return@mapNotNull null
-        Candle(x.optString("timestamp").toLongOrNull() ?: 0L, num(x,"high"), num(x,"low"), num(x,"close"), num(x,"qty"))
-    }.sortedBy { it.time }
+        val title = x.optString("title").ifBlank { x.optString("headline") }
+        if (title.isBlank()) return@mapNotNull null
+        Article(title, x.optString("description").ifBlank { x.optString("summary") },
+            x.optString("url").ifBlank { x.optString("link") }, x.optString("source").ifBlank { x.optString("publisher") },
+            x.optString("publishedAt").ifBlank { x.optString("pubDate") })
+    }
 }
-private fun ema(v: List<Double>, p: Int): Double {
-    if (v.size < p) return 0.0
-    val k = 2.0/(p+1)
-    var e = v.take(p).average()
-    for (x in v.drop(p)) e = x*k + e*(1-k)
-    return e
+private fun fetchWhales(): List<WhaleEvent> {
+    val root = getJson("$WHALES/v1/movements?minUsd=100000&limit=100", mapOf("X-Blockmetric-Access" to "public"))
+    val rows = arrayAt(root, "data", "movements", "results") ?: JSONArray()
+    return (0 until rows.length()).mapNotNull { i ->
+        val x = rows.optJSONObject(i) ?: return@mapNotNull null
+        val asset = x.optString("asset").uppercase(Locale.US)
+        if (asset.isBlank()) return@mapNotNull null
+        WhaleEvent(asset, x.optString("type").lowercase(Locale.US), number(x, "usd", "amountUsd", "valueUsd"),
+            x.optString("title"), x.optJSONObject("details")?.toString() ?: x.optString("details"))
+    }
 }
-private fun rsi(v: List<Double>): Double {
-    if (v.size < 15) return 50.0
-    val changes = v.zipWithNext { a,b -> b-a }.takeLast(14)
-    val gain = changes.filter { it>0 }.sum()/14.0
-    val loss = -changes.filter { it<0 }.sum()/14.0
-    if (loss == 0.0) return 100.0
-    return 100.0 - 100.0/(1.0+gain/loss)
+private val positiveWords = listOf("partnership", "adoption", "integration", "launch", "approved", "approval", "etf inflow", "listing", "upgrade", "buyback", "bullish", "funding", "investment", "mainnet", "inflow")
+private val negativeWords = listOf("hack", "exploit", "lawsuit", "sued", "delist", "delisting", "investigation", "outage", "insolvency", "bankrupt", "unlock", "dump", "bearish", "breach", "drained", "warning")
+private fun newsScore(asset: String, articles: List<Article>): Pair<Int?, List<String>> {
+    val matches = articles.filter { a ->
+        val text = a.text
+        val symbolHit = Regex("(?<![A-Z0-9])${Regex.escape(asset)}(?![A-Z0-9])", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        symbolHit || (asset.length >= 4 && text.contains(asset.lowercase(Locale.US)))
+    }.take(12)
+    if (matches.isEmpty()) return Pair(null, emptyList())
+    var score = 0
+    matches.forEach { a ->
+        val p = positiveWords.count { a.text.contains(it) }
+        val n = negativeWords.count { a.text.contains(it) }
+        score += (p - n).coerceIn(-2, 2)
+    }
+    val normalized = (50 + score * 8).coerceIn(0, 100)
+    return Pair(normalized, matches.take(2).map { "خبر: ${it.title.take(100)}" })
 }
-private fun analyze(symbol: String): Signal? {
-    val a = getCandles(symbol,"15m")
-    val b = getCandles(symbol,"1h")
-    if (a.size<55 || b.size<55) return null
-    val closes=a.map { it.close }; val hcloses=b.map { it.close }; val price=closes.last()
-    val e20=ema(closes,20); val e50=ema(closes,50); val he20=ema(hcloses,20); val he50=ema(hcloses,50)
-    val strength=rsi(closes)
-    val avgVol=a.dropLast(1).takeLast(20).map { it.volume }.average()
-    val vr=if(avgVol>0) a.last().volume/avgVol else 0.0
-    val hi=a.dropLast(1).takeLast(20).maxOf { it.high }
-    val lo=a.dropLast(1).takeLast(20).minOf { it.low }
-    val up=price>e20 && e20>e50 && he20>he50
-    val down=price<e20 && e20<e50 && he20<he50
-    val longBreak=price>hi; val shortBreak=price<lo
-    var score=0
-    if(vr>=1.5) score+=25
-    if(strength in 52.0..70.0 || strength in 30.0..48.0) score+=20
-    if(up || down) score+=25
-    if(longBreak || shortBreak) score+=20
-    val side=when {
-        up && (longBreak || (vr>=1.8 && strength in 52.0..70.0)) -> "LONG"
-        down && (shortBreak || (vr>=1.8 && strength in 30.0..48.0)) -> "SHORT"
+private fun whaleScore(asset: String, events: List<WhaleEvent>): Pair<Int?, List<String>> {
+    val matches = events.filter { it.asset == asset.uppercase(Locale.US) }
+    if (matches.isEmpty()) return Pair(null, emptyList())
+    var score = 50
+    val reasons = ArrayList<String>()
+    matches.forEach { e ->
+        when (e.type) {
+            "dex_buy" -> { score += 15; reasons.add("خرید ثبت‌شده DEX: ${e.asset} (${usd(e.usd)})") }
+            "dex_sell" -> { score -= 15; reasons.add("فروش ثبت‌شده DEX: ${e.asset} (${usd(e.usd)})") }
+            "exchange_out" -> { score += 5; reasons.add("خروج از صرافی؛ نشانه قطعی خرید نیست") }
+            "exchange_in" -> { score -= 5; reasons.add("ورود به صرافی؛ احتمال فشار فروش، نه قطعیت") }
+            "perp_position" -> {
+                val d = e.text
+                if (d.contains("long") || d.contains("buy")) { score += 10; reasons.add("رویداد موقعیت لانگ") }
+                else if (d.contains("short") || d.contains("sell")) { score -= 10; reasons.add("رویداد موقعیت شورت") }
+            }
+            "big_trade" -> {
+                val d = e.text
+                if (d.contains("buy") || d.contains("long")) { score += 8; reasons.add("معامله بزرگ با جهت خرید") }
+                else if (d.contains("sell") || d.contains("short")) { score -= 8; reasons.add("معامله بزرگ با جهت فروش") }
+            }
+        }
+    }
+    return Pair(score.coerceIn(0, 100), reasons.distinct().take(4))
+}
+private fun usd(v: Double): String = if (v >= 1_000_000) "$" + "%.2fM".format(Locale.US, v / 1_000_000) else "$" + "%.0f".format(Locale.US, v)
+
+private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>): Signal? {
+    if (c15.size < 60 || c1h.size < 60) throw IllegalStateException("کندل کافی برای $symbol دریافت نشد")
+    val closes = c15.map { it.close }; val hCloses = c1h.map { it.close }
+    val price = closes.last(); val e20 = ema(closes, 20); val e50 = ema(closes, 50)
+    val he20 = ema(hCloses, 20); val he50 = ema(hCloses, 50)
+    val strength = rsi(closes); val avgVol = c15.dropLast(1).takeLast(20).map { it.volume }.average()
+    val vr = if (avgVol > 0) c15.last().volume / avgVol else 0.0
+    val recent = c15.dropLast(1).takeLast(20)
+    val breakoutUp = price > recent.maxOf { it.high }; val breakoutDown = price < recent.minOf { it.low }
+    val up = price > e20 && e20 > e50 && he20 > he50
+    val down = price < e20 && e20 < e50 && he20 < he50
+    val side = when {
+        up && (breakoutUp || (vr >= 1.5 && strength in 52.0..70.0)) -> "LONG"
+        down && (breakoutDown || (vr >= 1.5 && strength in 30.0..48.0)) -> "SHORT"
         else -> return null
     }
-    if(score<65) return null
-    val atr=a.takeLast(14).map { it.high-it.low }.average().coerceAtLeast(price*0.003)
-    val stop=if(side=="LONG") price-1.5*atr else price+1.5*atr
-    val tp1=if(side=="LONG") price+1.5*atr else price-1.5*atr
-    val tp2=if(side=="LONG") price+2.5*atr else price-2.5*atr
-    val why="روند دو تایم‌فریم؛ RSI "+ "%.1f".format(strength)+"؛ حجم "+ "%.2f".format(vr)+" برابر میانگین"
-    return Signal(symbol,side,score,price,stop,tp1,tp2,why,vr)
+    var score = 0
+    if (if (side == "LONG") up else down) score += 30
+    if (vr >= 1.5) score += 20 else if (vr >= 1.2) score += 10
+    if (if (side == "LONG") strength in 52.0..70.0 else strength in 30.0..48.0) score += 20
+    if (if (side == "LONG") breakoutUp else breakoutDown) score += 20
+    if (price > 0 && abs(e20 - e50) / price > 0.002) score += 10
+    val range = atr(c15).coerceAtLeast(price * 0.003)
+    val stop = if (side == "LONG") price - 1.5 * range else price + 1.5 * range
+    val t1 = if (side == "LONG") price + 1.5 * range else price - 1.5 * range
+    val t2 = if (side == "LONG") price + 2.5 * range else price - 2.5 * range
+    val why = listOf("روند EMA در ۱۵دقیقه و ۱ساعت", "RSI ${"%.1f".format(Locale.US, strength)}", "حجم ${"%.2f".format(Locale.US, vr)} برابر میانگین") + if (side == "LONG" && breakoutUp || side == "SHORT" && breakoutDown) listOf("شکست محدوده ۲۰ کندل") else emptyList()
+    return Signal(symbol, side, score, price, stop, t1, t2, score, null, null, vr, strength, why, "در انتظار داده اخبار و نهنگ")
 }
-private fun scan(): List<Signal> {
-    val tickers=list(post("/api/v3/market/tickers",JSONObject().put("category","linear")))
-    val candidates=(0 until tickers.length()).mapNotNull { tickers.optJSONObject(it) }
-        .filter { it.optString("symbol").endsWith("USDT") && num(it,"turnover24")>=100000.0 }
-        .sortedByDescending { num(it,"turnover24") }.take(12)
-    return candidates.mapNotNull { t -> try { analyze(t.optString("symbol")) } catch (_:Exception) { null } }.sortedByDescending { it.score }
+private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, List<String>>): Signal {
+    // Reweight only sources that actually returned usable matching data. Missing sources remain visible.
+    var total = tech.technical * 0.40; var weights = 0.40
+    if (w.first != null) { total += w.first!! * 0.30; weights += 0.30 }
+    if (n.first != null) { total += n.first!! * 0.30; weights += 0.30 }
+    val finalScore = (total / weights).toInt().coerceIn(0, 100)
+    val reasons = tech.reasons + w.second + n.second
+    val completeness = when { w.first != null && n.first != null -> "هر سه منبع بررسی شد"; w.first == null && n.first == null -> "فقط تکنیکال؛ داده نهنگ و خبر موجود نیست"; w.first == null -> "تکنیکال و خبر؛ داده نهنگ موجود نیست"; else -> "تکنیکال و نهنگ؛ خبر مرتبط موجود نیست" }
+    return tech.copy(score = finalScore, whale = w.first, news = n.first, reasons = reasons, completeness = completeness)
 }
-private fun fmt(x:Double)=if(x>=1) "%.5f".format(x) else "%.8f".format(x)
+private fun scanAll(): ScanReport {
+    val errors = ArrayList<String>()
+    var whaleEvents: List<WhaleEvent> = emptyList(); var articles: List<Article> = emptyList()
+    var whaleStatus = "در حال دریافت"; var newsStatus = "در حال دریافت"
+    try { whaleEvents = fetchWhales(); whaleStatus = "${whaleEvents.size} رویداد دریافت شد (Blockmetric)" }
+    catch (e: Exception) { whaleStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"; errors.add("نهنگ‌ها: $whaleStatus") }
+    try { articles = fetchNews(); newsStatus = "${articles.size} خبر دریافت شد (Free Crypto News)" }
+    catch (e: Exception) { newsStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"; errors.add("اخبار: $newsStatus") }
 
-class MainActivity: ComponentActivity() {
-    override fun onCreate(savedInstanceState:Bundle?) {
+    val tickers = dataList(lbankPost("/api/v3/market/tickers", JSONObject().put("category", "linear")))
+    val candidates = (0 until tickers.length()).mapNotNull { tickers.optJSONObject(it) }
+        .filter { it.optString("symbol").uppercase(Locale.US).endsWith("USDT") && number(it, "turnover24", "turnover") >= MIN_TURNOVER_USDT }
+        .sortedByDescending { number(it, "turnover24", "turnover") }.take(MAX_CANDIDATES)
+    if (candidates.isEmpty()) throw IllegalStateException("بازار واجد شرایط از LBank دریافت نشد؛ ساختار پاسخ یا فیلتر حجم را بررسی کن")
+
+    val results = ArrayList<Signal>(); var technicalOk = 0
+    candidates.forEach { ticker ->
+        val symbol = ticker.optString("symbol")
+        try {
+            val c15 = loadCandles(symbol, "15m"); val c1h = loadCandles(symbol, "1h")
+            val tech = technicalSignal(symbol, c15, c1h)
+            if (tech != null) {
+                technicalOk++
+                val asset = baseAsset(symbol)
+                val combined = combine(tech, whaleScore(asset, whaleEvents), newsScore(asset, articles))
+                if (combined.score >= MIN_SIGNAL_SCORE) results.add(combined)
+            }
+        } catch (e: Exception) { errors.add("$symbol: ${e.message ?: "خطای تحلیل"}") }
+    }
+    val techStatus = "${candidates.size} بازار بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
+    val status = "اسکن تمام شد؛ ${results.size} سیگنال با امتیاز حداقل $MIN_SIGNAL_SCORE از ۱۰۰"
+    return ScanReport(results.sortedByDescending { it.score }, status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8))
+}
+private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme=darkColorScheme()) { SignalScreen() } }
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } }
     }
 }
+
 @Composable
-fun SignalScreen() {
-    var status by remember { mutableStateOf("برای دریافت سیگنال، اسکن را شروع کن.") }
-    var signals by remember { mutableStateOf(emptyList<Signal>()) }
+private fun HunterScreen() {
+    var status by remember { mutableStateOf("برای شروع، دکمه اسکن را بزن.") }
+    var report by remember { mutableStateOf<ScanReport?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val scope=rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("AI Crypto Hunter",style=MaterialTheme.typography.headlineMedium)
-        Text("تحلیل فیوچرز LBank | تایم‌فریم ۱۵ دقیقه و ۱ ساعت")
+        Text("AI Crypto Hunter", style = MaterialTheme.typography.headlineMedium)
+        Text("LBank Futures • 15m / 1h • Technical + Whale + News")
         Spacer(Modifier.height(12.dp))
-        Button(onClick={
+        Button(onClick = {
             scope.launch {
-                busy=true; status="در حال دریافت داده و تحلیل کندل‌ها..."
+                busy = true; status = "در حال دریافت بازار، اخبار و رویدادهای نهنگ‌ها..."; report = null
                 try {
-                    signals=withContext(Dispatchers.IO) { scan() }
-                    status=if(signals.isEmpty()) "در این اسکن سیگنال واجد شرایط پیدا نشد." else "اسکن تمام شد؛ تعداد سیگنال‌ها: "+signals.size
-                } catch(e:Exception) { status="خطا: "+(e.message ?: "نامشخص") }
-                busy=false
+                    val r = withContext(Dispatchers.IO) { scanAll() }
+                    report = r; status = r.status
+                } catch (e: Exception) { status = "خطای اسکن: ${e.message ?: "نامشخص"}" }
+                busy = false
             }
-        },enabled=!busy,modifier=Modifier.fillMaxWidth()) { Text(if(busy) "در حال اسکن..." else "شروع اسکن سیگنال‌ها") }
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "در حال اسکن..." else "شروع اسکن کامل") }
         Spacer(Modifier.height(10.dp))
-        Text(status)
-        Spacer(Modifier.height(10.dp))
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            items(signals) { s ->
+        Text(status, style = MaterialTheme.typography.titleMedium)
+        report?.let { r ->
+            Spacer(Modifier.height(8.dp))
+            Text("تکنیکال: ${r.technicalStatus}")
+            Text("نهنگ‌ها: ${r.whaleStatus}")
+            Text("اخبار: ${r.newsStatus}")
+            if (r.errors.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp)); Text("گزارش خطاها:", color = MaterialTheme.colorScheme.error)
+                r.errors.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+            }
+            if (r.signals.isEmpty()) Text("در این نوبت سیگنال واجد شرایط پیدا نشد. وضعیت منابع بالا و خطاها را بررسی کن.")
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+            items(report?.signals ?: emptyList()) { s ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        Text(s.symbol+" | "+s.side,style=MaterialTheme.typography.titleLarge)
-                        Text("امتیاز: "+s.score+"/100 | افزایش حجم: "+"%.2f".format(s.volRatio)+"x")
-                        Text("ورود تقریبی: "+fmt(s.entry))
-                        Text("حد ضرر: "+fmt(s.stop))
-                        Text("هدف اول: "+fmt(s.tp1))
-                        Text("هدف دوم: "+fmt(s.tp2))
-                        Text(s.reasons)
+                        Text("${s.symbol} | ${s.side}", style = MaterialTheme.typography.titleLarge)
+                        Text("امتیاز ترکیبی: ${s.score}/100 | تکنیکال: ${s.technical}/100")
+                        Text("نهنگ: ${s.whale?.toString() ?: "داده مرتبط نیست"} | خبر: ${s.news?.toString() ?: "خبر مرتبط نیست"}")
+                        Text("ورود تحلیلی: ${fmt(s.entry)}")
+                        Text("حد ضرر: ${fmt(s.stop)}")
+                        Text("هدف ۱: ${fmt(s.target1)} | هدف ۲: ${fmt(s.target2)}")
+                        Text("RSI: ${"%.1f".format(Locale.US, s.rsi)} | نسبت حجم: ${"%.2f".format(Locale.US, s.volumeRatio)}x")
+                        Text(s.completeness, color = MaterialTheme.colorScheme.secondary)
+                        s.reasons.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text("نسخه آزمایشی تکنیکال؛ اخبار، نهنگ‌ها، کارمزد و لغزش قیمت لحاظ نشده‌اند. سفارش خودکار ارسال نمی‌شود. ابتدا فقط آزمایشی بررسی کن.",style=MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(6.dp))
+        Text("منابع: LBank، Free Crypto News، Blockmetric. امتیاز خبر بر پایه کلیدواژه و رویداد نهنگ بر پایه نوع رویداد است؛ تحلیل قطعی یا توصیه مالی نیست. انتقال توکن به‌تنهایی خرید محسوب نمی‌شود. کارمزد، فاندینگ، لغزش قیمت و نقدشوندگی لحظه‌ای در محاسبه ورود لحاظ نشده‌اند. سفارش خودکار ارسال نمی‌شود.", style = MaterialTheme.typography.bodySmall)
     }
 }
