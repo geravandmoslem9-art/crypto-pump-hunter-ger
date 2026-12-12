@@ -27,9 +27,10 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
-        working-directory: android/android
-        run: gradle assembleDebug
+      - name: Build Debug APK
+  run: gradle assembleDebug
+  working-directory: android
+    
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
