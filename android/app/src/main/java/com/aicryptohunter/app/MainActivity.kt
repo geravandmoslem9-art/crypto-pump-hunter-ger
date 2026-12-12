@@ -302,7 +302,9 @@ val candidates = (0 until tickers.length())
                 technicalOk++
                 val asset = baseAsset(symbol)
                 val combined = combine(tech, whaleScore(asset, whaleEvents), newsScore(asset, articles))
-                if (combined.score >= MIN_SIGNAL_SCORE) results.add(combined)
+                val qualified = combined.score >= MIN_SIGNAL_SCORE
+val decision = if (qualified) "واجد شرایط اولیه؛ نیازمند بررسی ریسک" else "فرصت اولیه؛ امتیاز کمتر از حد نصاب 68"
+results.add(combined.copy(qualified = qualified, decisionReason = decision))
             }
         } catch (e: Exception) { errors.add("$symbol: ${e.message ?: "خطای تحلیل"}") }
     }
