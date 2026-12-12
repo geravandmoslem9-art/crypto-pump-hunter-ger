@@ -73,7 +73,7 @@ private fun http(method: String, url: String, body: JSONObject? = null, headers:
         } finally { conn.disconnect() }
 }
 
-private fun lbankPost
+private fun lbankPost(path: String, body: JSONObject): JSONObject {
     val timestamp = (System.currentTimeMillis() * 1_000_000L).toString()
     return JSONObject(
         http(
