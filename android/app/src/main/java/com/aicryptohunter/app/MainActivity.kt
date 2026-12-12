@@ -71,8 +71,17 @@ private fun http(method: String, url: String, body: JSONObject? = null, headers:
         if (code !in 200..299) throw IllegalStateException("HTTP $code: ${text.take(240)}")
         return text
     } finally { conn.disconnect() }
+private fun lbankPost(path: String, body: JSONObject): JSONObject {
+    val timestamp = (System.currentTimeMillis() * 1_000_000L).toString()
+    return JSONObject(
+        http(
+            "POST",
+            LBANK + path,
+            body,
+            mapOf("ex-timestamp" to timestamp)
+        )
+    )
 }
-private fun lbankPost(path: String, body: JSONObject): JSONObject = JSONObject(http("POST", LBANK + path, body))
 private fun getJson(url: String, headers: Map<String, String> = emptyMap()): JSONObject = JSONObject(http("GET", url, null, headers))
 private fun number(o: JSONObject, vararg keys: String): Double {
     for (key in keys) {
@@ -248,10 +257,25 @@ private fun scanAll(): ScanReport {
     try { articles = fetchNews(); newsStatus = "${articles.size} خبر دریافت شد (Free Crypto News)" }
     catch (e: Exception) { newsStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"; errors.add("اخبار: $newsStatus") }
 
-    val tickers = dataList(lbankPost("/api/v3/market/tickers", JSONObject().put("category", "linear")))
-    val candidates = (0 until tickers.length()).mapNotNull { tickers.optJSONObject(it) }
-        .filter { it.optString("symbol").uppercase(Locale.US).endsWith("USDT") && number(it, "turnover24", "turnover") >= MIN_TURNOVER_USDT }
-        .sortedByDescending { number(it, "turnover24", "turnover") }.take(MAX_CANDIDATES)
+    val tickers = dataList(
+    lbankPost(
+        "/api/v3/market/tickers-full",
+        JSONObject().put("category", "linear")
+    )
+)
+
+val candidates = (0 until tickers.length())
+    .mapNotNull { tickers.optJSONObject(it) }
+    .filter {
+        val symbol = it.optString("s").ifBlank { it.optString("symbol") }
+        val turnover = number(it, "u", "turnover24", "turnover")
+        symbol.uppercase(Locale.US).endsWith("USDT") &&
+            turnover >= MIN_TURNOVER_USDT
+    }
+    .sortedByDescending {
+        number(it, "u", "turnover24", "turnover")
+    }
+    .take(MAX_CANDIDATES)
     if (candidates.isEmpty()) throw IllegalStateException("بازار واجد شرایط از LBank دریافت نشد؛ ساختار پاسخ یا فیلتر حجم را بررسی کن")
 
     val results = ArrayList<Signal>(); var technicalOk = 0
