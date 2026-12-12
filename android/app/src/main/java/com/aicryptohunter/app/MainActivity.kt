@@ -41,7 +41,7 @@ private data class Article(val title: String, val description: String, val url: 
 private data class WhaleEvent(val asset: String, val type: String, val usd: Double, val title: String, val details: String) {
     val text: String get() = "$type $title $details".lowercase(Locale.US)
 }
-private data class Signal(
+private data class Signal(// Add preliminary signal fields
     val symbol: String, val side: String, val score: Int, val entry: Double, val stop: Double,
     val target1: Double, val target2: Double, val technical: Int, val whale: Int?, val news: Int?,
     val volumeRatio: Double, val rsi: Double, val reasons: List<String>, val completeness: String,
