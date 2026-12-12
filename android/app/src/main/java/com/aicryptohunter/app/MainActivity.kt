@@ -139,7 +139,7 @@ fun formatNumber(value: Double): String {
         else -> "%.8f".format(value)
     }
 }
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HunterScreen() {
     var status by remember { mutableStateOf("در حال دریافت اطلاعات بازار...") }
