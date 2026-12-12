@@ -1,5 +1,4 @@
 
-
 pluginManagement {
     repositories {
         google()
@@ -16,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AICryptoHunter"
+rootProject.name = "AI Crypto Hunter"
 include(":app")
