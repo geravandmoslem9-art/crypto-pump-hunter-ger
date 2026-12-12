@@ -155,7 +155,34 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 }
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 
+حق داری، واضح توضیح ندادم. 🌹
+
+بله، منظورم این است:
+
+* خط اول `NEWS = "https://cryptocurrency.cv"` را فعلاً نگه دار؛ پاکش نکن.
+
+* تابع دوم یعنی `fetchNews()` را کامل جایگزین کن.
+
+یعنی از این خط:
+
+```kotlin
 private fun fetchNews(): List<Article> {
+```
+
+تا آخرین آکولاد `}` همان تابع را پاک کن و فقط این را بگذار:
+
+```kotlin
+private fun fetchNews(): List<Article> {
+    return emptyList()
+}
+```
+
+فقط همین تابع تغییر می‌کند.
+
+این کار موقتاً دریافت اخبار را غیرفعال می‌کند تا خطای ۵۰۳ از این منبع تکرار نشود؛ هنوز خبر واقعی به برنامه اضافه نمی‌شود.
+
+انجامش بده و بگو «انجام شد».
+
     val root = getJson("$NEWS/api/news")
     val rows = arrayAt(root, "articles", "data", "results", "news") ?: JSONArray()
     return (0 until rows.length()).mapNotNull { i ->
