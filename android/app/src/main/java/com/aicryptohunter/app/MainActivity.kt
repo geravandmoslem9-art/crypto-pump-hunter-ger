@@ -154,47 +154,9 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
     return tr.average()
 }
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
-
-حق داری، واضح توضیح ندادم. 🌹
-
-بله، منظورم این است:
-
-* خط اول `NEWS = "https://cryptocurrency.cv"` را فعلاً نگه دار؛ پاکش نکن.
-
-* تابع دوم یعنی `fetchNews()` را کامل جایگزین کن.
-
-یعنی از این خط:
-
-```kotlin
-private fun fetchNews(): List<Article> {
-```
-
-تا آخرین آکولاد `}` همان تابع را پاک کن و فقط این را بگذار:
-
-```kotlin
 private fun fetchNews(): List<Article> {
     return emptyList()
 }
-```
-
-فقط همین تابع تغییر می‌کند.
-
-این کار موقتاً دریافت اخبار را غیرفعال می‌کند تا خطای ۵۰۳ از این منبع تکرار نشود؛ هنوز خبر واقعی به برنامه اضافه نمی‌شود.
-
-انجامش بده و بگو «انجام شد».
-
-    val root = getJson("$NEWS/api/news")
-    val rows = arrayAt(root, "articles", "data", "results", "news") ?: JSONArray()
-    return (0 until rows.length()).mapNotNull { i ->
-        val x = rows.optJSONObject(i) ?: return@mapNotNull null
-        val title = x.optString("title").ifBlank { x.optString("headline") }
-        if (title.isBlank()) return@mapNotNull null
-        Article(title, x.optString("description").ifBlank { x.optString("summary") },
-            x.optString("url").ifBlank { x.optString("link") }, x.optString("source").ifBlank { x.optString("publisher") },
-            x.optString("publishedAt").ifBlank { x.optString("pubDate") })
-    }
-}
-private fun fetchWhales(): List<WhaleEvent> {
     val root = getJson("$WHALES/v1/movements?minUsd=100000&limit=100", mapOf("X-Blockmetric-Access" to "public"))
     val rows = arrayAt(root, "data", "movements", "results") ?: JSONArray()
     return (0 until rows.length()).mapNotNull { i ->
