@@ -199,18 +199,14 @@ private fun newsScore(asset: String, articles: List<Article>): Pair<Int?, List<S
     return Pair(normalized, matches.take(2).map { "خبر: ${it.title.take(100)}" })
 }
 private fun whaleScore(asset: String, events: List<WhaleEvent>): Pair<Int?, List<String>> {
-    fun normalize(value: String): String {
-        return value.uppercase(Locale.US)
-            .substringAfterLast("/")
-            .substringBefore(":")
-            .removeSuffix("-PERP")
-            .removeSuffix("_PERP")
-            .removeSuffix("-USDT")
-            .removeSuffix("_USDT")
-            .removeSuffix("USDT")
-            .trim()
+        fun normalize(value: String): String {
+        var s = value.uppercase(Locale.US).trim()
+        s = s.substringBefore(":")
+        s = s.removeSuffix("-PERP").removeSuffix("_PERP")
+        s = s.substringBefore("/")
+        s = s.removeSuffix("-USDT").removeSuffix("_USDT").removeSuffix("USDT")
+        return s.trim('-', '_', '/')
     }
-
     val target = normalize(asset)
 
     val matches = events.filter {
