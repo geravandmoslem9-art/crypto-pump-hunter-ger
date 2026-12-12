@@ -31,7 +31,7 @@ private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://cryptocurrency.cv"
 private const val WHALES = "https://api.blockmetric.io"
 private const val MIN_TURNOVER_USDT = 100000.0
-private const val MAX_CANDIDATES = 12
+private const val MAX_CANDIDATES = 30
 private const val MIN_SIGNAL_SCORE = 68
 
 private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
@@ -44,7 +44,10 @@ private data class WhaleEvent(val asset: String, val type: String, val usd: Doub
 private data class Signal(
     val symbol: String, val side: String, val score: Int, val entry: Double, val stop: Double,
     val target1: Double, val target2: Double, val technical: Int, val whale: Int?, val news: Int?,
-    val volumeRatio: Double, val rsi: Double, val reasons: List<String>, val completeness: String
+    val volumeRatio: Double, val rsi: Double, val reasons: List<String>, val completeness: String,
+    val qualified: Boolean = false,
+    val decisionReason: String = ""
+)
 )
 private data class ScanReport(
     val signals: List<Signal>, val status: String, val technicalStatus: String,
