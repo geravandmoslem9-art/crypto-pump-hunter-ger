@@ -28,7 +28,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        working-directory: android
+        working-directory: android/android
         run: gradle assembleDebug
 
       - name: Upload APK
