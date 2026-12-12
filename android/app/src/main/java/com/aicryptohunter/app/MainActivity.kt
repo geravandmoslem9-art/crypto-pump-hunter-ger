@@ -354,7 +354,7 @@ private fun HunterScreen() {
                 Spacer(Modifier.height(6.dp)); Text("گزارش خطاها:", color = MaterialTheme.colorScheme.error)
                 r.errors.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
             }
-            if (r.signals.isEmpty()) Text("در این نوبت سیگنال واجد شرایط پیدا نشد. وضعیت منابع بالا و خطاها را بررسی کن.")
+            if (r.signals.isEmpty()) Text("هیچ فرصت تکنیکالی در نمادهای بررسی‌شده پیدا نشد. این به معنی نبود فرصت در کل بازار نیست؛ فقط ۳۰ نماد پرگردش‌تر بررسی می‌شوند.")
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
