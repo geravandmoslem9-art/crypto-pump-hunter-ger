@@ -199,29 +199,71 @@ private fun newsScore(asset: String, articles: List<Article>): Pair<Int?, List<S
     return Pair(normalized, matches.take(2).map { "خبر: ${it.title.take(100)}" })
 }
 private fun whaleScore(asset: String, events: List<WhaleEvent>): Pair<Int?, List<String>> {
-    val matches = events.filter { it.asset == asset.uppercase(Locale.US) }
+    fun normalize(value: String): String {
+        return value.uppercase(Locale.US)
+            .substringAfterLast("/")
+            .substringBefore(":")
+            .removeSuffix("-PERP")
+            .removeSuffix("_PERP")
+            .removeSuffix("-USDT")
+            .removeSuffix("_USDT")
+            .removeSuffix("USDT")
+            .trim()
+    }
+
+    val target = normalize(asset)
+
+    val matches = events.filter {
+        normalize(it.asset) == target
+    }
+
     if (matches.isEmpty()) return Pair(null, emptyList())
+
     var score = 50
     val reasons = ArrayList<String>()
+
     matches.forEach { e ->
-        when (e.type) {
-            "dex_buy" -> { score += 15; reasons.add("خرید ثبت‌شده DEX: ${e.asset} (${usd(e.usd)})") }
-            "dex_sell" -> { score -= 15; reasons.add("فروش ثبت‌شده DEX: ${e.asset} (${usd(e.usd)})") }
-            "exchange_out" -> { score += 5; reasons.add("خروج از صرافی؛ نشانه قطعی خرید نیست") }
-            "exchange_in" -> { score -= 5; reasons.add("ورود به صرافی؛ احتمال فشار فروش، نه قطعیت") }
+        val amount = usd(e.usd)
+
+        when (e.type.lowercase(Locale.US)) {
+            "dex_buy" -> {
+                score += 15
+                reasons.add("خرید ثبت‌شده DEX: ${e.asset} ($amount)")
+            }
+            "dex_sell" -> {
+                score -= 15
+                reasons.add("فروش ثبت‌شده DEX: ${e.asset} ($amount)")
+            }
+            "exchange_out" -> {
+                reasons.add("خروج از صرافی: ${e.asset} ($amount)؛ جهت معامله قطعی نیست")
+            }
+            "exchange_in" -> {
+                reasons.add("ورود به صرافی: ${e.asset} ($amount)؛ فشار فروش احتمالی")
+            }
             "perp_position" -> {
-                val d = e.text
-                if (d.contains("long") || d.contains("buy")) { score += 10; reasons.add("رویداد موقعیت لانگ") }
-                else if (d.contains("short") || d.contains("sell")) { score -= 10; reasons.add("رویداد موقعیت شورت") }
+                val d = e.text.lowercase(Locale.US)
+                if (d.contains("long") || d.contains("buy")) {
+                    score += 10
+                    reasons.add("موقعیت لانگ: ${e.asset} ($amount)")
+                } else if (d.contains("short") || d.contains("sell")) {
+                    score -= 10
+                    reasons.add("موقعیت شورت: ${e.asset} ($amount)")
+                }
             }
             "big_trade" -> {
-                val d = e.text
-                if (d.contains("buy") || d.contains("long")) { score += 8; reasons.add("معامله بزرگ با جهت خرید") }
-                else if (d.contains("sell") || d.contains("short")) { score -= 8; reasons.add("معامله بزرگ با جهت فروش") }
+                val d = e.text.lowercase(Locale.US)
+                if (d.contains("buy") || d.contains("long")) {
+                    score += 8
+                    reasons.add("معامله بزرگ با جهت خرید: ${e.asset} ($amount)")
+                } else if (d.contains("sell") || d.contains("short")) {
+                    score -= 8
+                    reasons.add("معامله بزرگ با جهت فروش: ${e.asset} ($amount)")
+                }
             }
         }
     }
-    return Pair(score.coerceIn(0, 100), reasons.distinct().take(4))
+
+    return Pair(score.coerceIn(0, 100), reasons.distinct().take(6))
 }
 private fun usd(v: Double): String = if (v >= 1_000_000) "$" + "%.2fM".format(Locale.US, v / 1_000_000) else "$" + "%.0f".format(Locale.US, v)
 
