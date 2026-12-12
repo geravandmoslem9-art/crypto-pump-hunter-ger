@@ -1,0 +1,64 @@
+
+name: Update LBank Market Data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  update-market-data:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Fetch LBank tickers
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from datetime import datetime, timezone
+
+          url = "https://api.lbank.info/v2/ticker/24hr.do?symbol=all"
+          request = urllib.request.Request(
+              url,
+              headers={"User-Agent": "AI-Crypto-Hunter"}
+          )
+
+          with urllib.request.urlopen(request, timeout=30) as response:
+              result = json.loads(response.read().decode("utf-8"))
+
+          if str(result.get("result")).lower() != "true":
+              raise RuntimeError("LBank API returned an unsuccessful result")
+
+          output = {
+              "source": "LBank",
+              "updated_at": datetime.now(timezone.utc).isoformat(),
+              "data": result.get("data", [])
+          }
+
+          os.makedirs("data", exist_ok=True)
+
+          with open("data/lbank_tickers.json", "w", encoding="utf-8") as file:
+              json.dump(output, file, ensure_ascii=False, indent=2)
+
+          print("Saved", len(output["data"]), "market records")
+          PY
+
+      - name: Commit market data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/lbank_tickers.json
+          git diff --cached --quiet || (
+            git commit -m "Update LBank market data" &&
+            git push
+          )
