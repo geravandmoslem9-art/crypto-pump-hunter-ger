@@ -31,7 +31,7 @@ data class Signal(
     val stop: String,
     val target: String
 )
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HunterScreen() {
     var status by remember { mutableStateOf("آماده اسکن بازار LBank") }
