@@ -263,20 +263,38 @@ private fun whaleScore(asset: String, events: List<WhaleEvent>): Pair<Int?, List
 }
 private fun usd(v: Double): String = if (v >= 1_000_000) "$" + "%.2fM".format(Locale.US, v / 1_000_000) else "$" + "%.0f".format(Locale.US, v)
 
+ 
+    return Signal(
+    
 private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>): Signal? {
-    if (c15.size < 60 || c1h.size < 60) throw IllegalStateException("کندل کافی برای $symbol دریافت نشد")
-    val closes = c15.map { it.close }; val hCloses = c1h.map { it.close }
-    val price = closes.last(); val e20 = ema(closes, 20); val e50 = ema(closes, 50)
-    val he20 = ema(hCloses, 20); val he50 = ema(hCloses, 50)
-    val strength = rsi(closes); val avgVol = c15.dropLast(1).takeLast(20).map { it.volume }.average()
+    if (c15.size < 60 || c1h.size < 60) {
+        throw IllegalStateException("کندل کافی برای $symbol دریافت نشد")
+    }
+
+    val closes = c15.map { it.close }
+    val hCloses = c1h.map { it.close }
+
+    val price = closes.last()
+    val e20 = ema(closes, 20)
+    val e50 = ema(closes, 50)
+    val he20 = ema(hCloses, 20)
+    val he50 = ema(hCloses, 50)
+
+    val strength = rsi(closes)
+    val avgVol = c15.dropLast(1).takeLast(20).map { it.volume }.average()
     val vr = if (avgVol > 0) c15.last().volume / avgVol else 0.0
+
     val recent = c15.dropLast(1).takeLast(20)
-    val breakoutUp = price > recent.maxOf { it.high }; val breakoutDown = price < recent.minOf { it.low }
+    val breakoutUp = price > recent.maxOf { it.high }
+    val breakoutDown = price < recent.minOf { it.low }
+
     val up = price > e20 && e20 > e50 && he20 > he50
     val down = price < e20 && e20 < e50 && he20 < he50
-        val bullishVolumeSurge = vr >= 1.8 &&
+
+    val bullishVolumeSurge = vr >= 1.8 &&
         c15.last().close > c15.last().open &&
-        price > e20 && strength in 50.0..75.0
+        price > e20 &&
+        strength in 50.0..75.0
 
     val side = when {
         up && (breakoutUp || (vr >= 1.5 && strength in 52.0..70.0)) -> "LONG"
@@ -286,48 +304,77 @@ private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>
     }
 
     var score = 0
+
     if (if (side == "LONG") up else down) score += 30
+
     if (vr >= 2.5) score += 25
     else if (vr >= 1.8) score += 20
     else if (vr >= 1.2) score += 10
 
-    if (if (side == "LONG") strength in 52.0..70.0 else strength in 30.0..48.0) score += 20
+    if (if (side == "LONG") strength in 52.0..70.0 else strength in 30.0..48.0) {
+        score += 20
+    }
+
     if (if (side == "LONG") breakoutUp else breakoutDown) score += 20
+
     if (bullishVolumeSurge && side == "LONG") score += 10
+
     if (price > 0 && abs(e20 - e50) / price > 0.002) score += 10
 
     val range = atr(c15).coerceAtLeast(price * 0.003)
-    val stop = if (side == "LONG") price - 1.5 * range else price + 1.5 * range
-    val t1 = if (side == "LONG") price + 1.5 * range else price - 1.5 * range
-    val t2 = if (side == "LONG") price + 2.5 * range else price - 2.5 * range
+
+    val stop = if (side == "LONG") {
+        price - 1.5 * range
+    } else {
+        price + 1.5 * range
+    }
+
+    val t1 = if (side == "LONG") {
+        price + 1.5 * range
+    } else {
+        price - 1.5 * range
+    }
+
+    val t2 = if (side == "LONG") {
+        price + 2.5 * range
+    } else {
+        price - 2.5 * range
+    }
 
     val why = listOf(
         "روند EMA در ۱۵دقیقه و ۱ساعت",
         "RSI ${"%.1f".format(Locale.US, strength)}",
         "حجم ${"%.2f".format(Locale.US, vr)} برابر میانگین"
     ) +
-        (if (bullishVolumeSurge && !up) listOf("افزایش ناگهانی حجم همراه کندل صعودی؛ سیگنال زودهنگام و پرریسک") else emptyList()) +
-        (if (side == "LONG" && breakoutUp || side == "SHORT" && breakoutDown) listOf("شکست محدوده ۲۰ کندل") else emptyList())
+        (if (bullishVolumeSurge && !up) {
+            listOf("افزایش ناگهانی حجم همراه کندل صعودی؛ سیگنال زودهنگام و پرریسک")
+        } else {
+            emptyList()
+        }) +
+        (if (side == "LONG" && breakoutUp || side == "SHORT" && breakoutDown) {
+            listOf("شکست محدوده ۲۰ کندل")
+        } else {
+            emptyList()
+        })
 
     return Signal(
-        symbol, side, score.coerceAtMost(100), price, stop, t1, t2,
-        score.coerceAtMost(100), null, null, vr, strength, why,
+        symbol,
+        side,
+        score.coerceAtMost(100),
+        price,
+        stop,
+        t1,
+        t2,
+        score.coerceAtMost(100),
+        null,
+        null,
+        vr,
+        strength,
+        why,
         "در انتظار داده اخبار و نهنگ"
     )
-    }
-    var score = 0
-    if (if (side == "LONG") up else down) score += 30
-    if (vr >= 1.5) score += 20 else if (vr >= 1.2) score += 10
-    if (if (side == "LONG") strength in 52.0..70.0 else strength in 30.0..48.0) score += 20
-    if (if (side == "LONG") breakoutUp else breakoutDown) score += 20
-    if (price > 0 && abs(e20 - e50) / price > 0.002) score += 10
-    val range = atr(c15).coerceAtLeast(price * 0.003)
-    val stop = if (side == "LONG") price - 1.5 * range else price + 1.5 * range
-    val t1 = if (side == "LONG") price + 1.5 * range else price - 1.5 * range
-    val t2 = if (side == "LONG") price + 2.5 * range else price - 2.5 * range
-    val why = listOf("روند EMA در ۱۵دقیقه و ۱ساعت", "RSI ${"%.1f".format(Locale.US, strength)}", "حجم ${"%.2f".format(Locale.US, vr)} برابر میانگین") + if (side == "LONG" && breakoutUp || side == "SHORT" && breakoutDown) listOf("شکست محدوده ۲۰ کندل") else emptyList()
-    return Signal(symbol, side, score, price, stop, t1, t2, score, null, null, vr, strength, why, "در انتظار داده اخبار و نهنگ")
 }
+
 private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, List<String>>): Signal {
     // Reweight only sources that actually returned usable matching data. Missing sources remain visible.
     var total = tech.technical * 0.40; var weights = 0.40
