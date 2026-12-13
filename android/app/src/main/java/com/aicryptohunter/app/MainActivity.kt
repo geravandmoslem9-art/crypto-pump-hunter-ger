@@ -264,7 +264,7 @@ private fun whaleScore(asset: String, events: List<WhaleEvent>): Pair<Int?, List
 private fun usd(v: Double): String = if (v >= 1_000_000) "$" + "%.2fM".format(Locale.US, v / 1_000_000) else "$" + "%.0f".format(Locale.US, v)
 
  
-    return Signal(
+    return Signal(    return Signal(
     
 private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>): Signal? {
     if (c15.size < 60 || c1h.size < 60) {
