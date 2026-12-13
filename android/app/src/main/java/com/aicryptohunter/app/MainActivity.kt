@@ -154,9 +154,101 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
     return tr.average()
 }
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
+
 private fun fetchNews(): List<Article> {
-    return emptyList()
+    val xml = http(
+        "GET",
+        "https://cointelegraph.com/rss",
+        null,
+        mapOf(
+            "Accept" to "application/rss+xml, application/xml, text/xml",
+            "User-Agent" to "Mozilla/5.0 AI-Crypto-Hunter"
+        )
+    )
+
+    val parser = android.util.Xml.newPullParser()
+    parser.setInput(java.io.StringReader(xml))
+
+    val articles = ArrayList<Article>()
+    var insideItem = false
+    var tag = ""
+    var title = StringBuilder()
+    var description = StringBuilder()
+    var link = StringBuilder()
+    var published = StringBuilder()
+
+    var event = parser.eventType
+
+    while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+        when (event) {
+            org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                val name = parser.name.lowercase(Locale.US)
+                if (name == "item") {
+                    insideItem = true
+                    tag = ""
+                    title = StringBuilder()
+                    description = StringBuilder()
+                    link = StringBuilder()
+                    published = StringBuilder()
+                } else if (insideItem) {
+                    tag = name
+                }
+            }
+
+            org.xmlpull.v1.XmlPullParser.TEXT,
+            org.xmlpull.v1.XmlPullParser.CDSECT -> {
+                if (insideItem) {
+                    when (tag) {
+                        "title" -> title.append(parser.text)
+                        "description" -> description.append(parser.text)
+                        "link" -> link.append(parser.text)
+                        "pubdate" -> published.append(parser.text)
+                    }
+                }
+            }
+
+            org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                if (parser.name.equals("item", ignoreCase = true) && insideItem) {
+                    val cleanTitle = title.toString().trim()
+
+                    if (cleanTitle.isNotBlank()) {
+                        val cleanDescription = description.toString()
+                            .replace(Regex("<[^>]*>"), " ")
+                            .replace("&amp;", "&")
+                            .replace("&quot;", "\"")
+                            .replace("&#39;", "'")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+
+                        articles.add(
+                            Article(
+                                cleanTitle,
+                                cleanDescription,
+                                link.toString().trim(),
+                                "Cointelegraph",
+                                published.toString().trim()
+                            )
+                        )
+                    }
+
+                    insideItem = false
+                    tag = ""
+                } else if (insideItem) {
+                    tag = ""
+                }
+            }
+        }
+
+        event = parser.next()
+    }
+
+    if (articles.isEmpty()) {
+        throw IllegalStateException("هیچ خبر قابل‌خواندنی از RSS دریافت نشد")
+    }
+
+    return articles.take(30)
 }
+
 
 private fun fetchWhales(): List<WhaleEvent> {
     val root = getJson(
