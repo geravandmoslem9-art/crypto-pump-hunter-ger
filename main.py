@@ -10,8 +10,8 @@ import ccxt.async_support as ccxt
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-APP_NAME = "AI Crypto Hunter - LBank"
-BUILD_MARKER = "closed-candle-volume-rsi-filters-2026-12-23-2340"
+APP_NAME = "AI Crypto Hunter - Multi-Market"
+BUILD_MARKER = "spot-futures-dual-market-scanner-2026-12-24-0010"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -87,11 +87,11 @@ def atr(candles, period=14):
 
 
 
-async def fetch_linear_ohlcv(session, market, timeframe, limit=100):
-    """Fetch LBank linear futures candles directly, bypassing CCXT response parsing."""
-    symbol = f"{market['base']}{market['quote']}".upper()
+async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
+    """Fetch LBank spot or linear candles directly, bypassing CCXT response parsing."""
+    symbol = symbol.lower() if category == "spot" else symbol.upper()
     payload = {
-        "category": "linear",
+        "category": category,
         "symbol": symbol,
         "interval": timeframe,
         "limit": min(int(limit), 1000),
@@ -237,7 +237,7 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
     target1 = entry + stop_distance if direction == "LONG" else entry - stop_distance
     target2 = entry + 2 * stop_distance if direction == "LONG" else entry - 2 * stop_distance
     position_notional = risk_usdt / stop_pct if stop_pct > 0 else 0
-    ticker_turnover = num(ticker.get("quoteVolume") or ticker.get("quoteVolume24h"))
+    ticker_turnover = num(ticker.get("quoteVolume") or ticker.get("quoteVolume24h") or ticker.get("turnover24"))
     return {
         "symbol": symbol,
         "direction": direction,
@@ -283,7 +283,7 @@ async def health():
 async def config():
     return {
         "exchange": "LBank",
-        "market_type": "USDT-margined perpetual swaps",
+        "market_types": ["spot", "USDT-margined perpetual swaps"],
         "timeframes": ["15m", "1h", "4h"],
         "default_capital_usdt": 500,
         "default_risk_usdt": RISK_USDT_DEFAULT,
@@ -323,9 +323,9 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                     try:
                         market = ex.market(symbol)
                         c15, c1h, c4h = await asyncio.gather(
-                            fetch_linear_ohlcv(candle_session, market, "15m", limit=100),
-                            fetch_linear_ohlcv(candle_session, market, "1h", limit=100),
-                            fetch_linear_ohlcv(candle_session, market, "4h", limit=100),
+                            fetch_lbank_ohlcv(candle_session, f"{market['base']}{market['quote']}", "linear", "15m", limit=100),
+                            fetch_lbank_ohlcv(candle_session, f"{market['base']}{market['quote']}", "linear", "1h", limit=100),
+                            fetch_lbank_ohlcv(candle_session, f"{market['base']}{market['quote']}", "linear", "4h", limit=100),
                         )
                         candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
                         rejection = []
@@ -365,6 +365,98 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
         }
     except Exception as e:
         raise HTTPException(502, f"LBank market data unavailable: {type(e).__name__}: {str(e)[:180]}")
+
+
+async def fetch_spot_tickers(session):
+    """Read public LBank spot tickers; no API key is needed for market data."""
+    url = "https://openapi.lbank.com/api/v3/market/tickers"
+    payload = {"category": "spot"}
+    headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
+    async with session.post(url, json=payload, headers=headers) as response:
+        raw = await response.text()
+        if response.status != 200:
+            raise RuntimeError(f"LBank spot ticker HTTP {response.status}: {raw[:250]}")
+    body = json.loads(raw)
+    if not isinstance(body, dict) or str(body.get("code")) != "200":
+        raise RuntimeError(f"LBank spot ticker API error: {raw[:250]}")
+    data = body.get("data") or {}
+    rows = data.get("list", []) if isinstance(data, dict) else data
+    result = []
+    for row in rows:
+        try:
+            symbol = str(row.get("symbol", "")).upper()
+            normalized = symbol.replace("_", "")
+            if not normalized.endswith("USDT") or normalized == "USDT":
+                continue
+            turnover = num(row.get("turnover24"))
+            last = num(row.get("lastPrice"))
+            if last > 0 and turnover >= MIN_TURNOVER_USDT:
+                result.append({"symbol": symbol, "normalized_symbol": normalized[:-4] + "/USDT",
+                               "last": last, "turnover24": turnover, "quoteVolume": turnover})
+        except (AttributeError, TypeError, ValueError):
+            continue
+    result.sort(key=lambda x: x["turnover24"], reverse=True)
+    return result
+
+
+@app.get("/api/spot/markets")
+async def spot_markets(limit: int = 50):
+    timeout = aiohttp.ClientTimeout(total=20)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            rows = await fetch_spot_tickers(session)
+        return {"exchange": "LBank", "market_type": "spot",
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "markets_available": len(rows), "markets": rows[:max(1, min(limit, 100))],
+                "note": "اطلاعات عمومی بازار؛ بدون نیاز به کلید API."}
+    except Exception as err:
+        raise HTTPException(502, f"LBank spot market data unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+@app.get("/api/spot/signals")
+async def spot_signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
+    if risk_usdt <= 0 or risk_usdt > 5:
+        raise HTTPException(400, "risk_usdt must be between 0 and 5 USDT")
+    timeout = aiohttp.ClientTimeout(total=25)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            ranked = await fetch_spot_tickers(session)
+            selected = ranked[:max(5, min(SCAN_LIMIT, 100))]
+            sem = asyncio.Semaphore(3)
+            async def scan(item):
+                async with sem:
+                    try:
+                        sym = item["symbol"]
+                        c15, c1h, c4h = await asyncio.gather(
+                            fetch_lbank_ohlcv(session, sym, "spot", "15m", 100),
+                            fetch_lbank_ohlcv(session, sym, "spot", "1h", 100),
+                            fetch_lbank_ohlcv(session, sym, "spot", "4h", 100))
+                        rejected = []
+                        signal = analyze(item["normalized_symbol"], c15, c1h, c4h, item, risk_usdt, diagnostics=rejected)
+                        return {"signal": signal, "candles_ok": min(len(c15), len(c1h), len(c4h)) >= 61,
+                                "rejection_reason": rejected[0] if rejected else None, "error": None}
+                    except Exception as err:
+                        return {"signal": None, "candles_ok": False, "rejection_reason": None,
+                                "error": type(err).__name__}
+            results = await asyncio.gather(*(scan(item) for item in selected))
+        found = [x["signal"] for x in results if x["signal"]]
+        reasons = {}
+        for item in results:
+            reason = item.get("rejection_reason")
+            if reason:
+                reasons[reason] = reasons.get(reason, 0) + 1
+        found.sort(key=lambda x: (x["score"], x["turnover_24h_usdt"]), reverse=True)
+        ok_count = sum(1 for x in results if x["candles_ok"])
+        return {"exchange": "LBank", "market_type": "spot",
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "liquid_markets_considered": len(selected), "candle_data_success": ok_count,
+                "candle_fetch_failures": sum(1 for x in results if x["error"]),
+                "analysis_rejected": ok_count - len(found), "rejection_reasons": reasons,
+                "signals_found": len(found), "risk_usdt": risk_usdt,
+                "signals": found[:max(1, min(limit, 50))],
+                "note": "سیگنال تحلیلی بازار اسپات است؛ سفارش خودکار ثبت نمی‌شود و ورود نیازمند بررسی دستی است."}
+    except Exception as err:
+        raise HTTPException(502, f"LBank spot scan unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 @app.on_event("shutdown")
