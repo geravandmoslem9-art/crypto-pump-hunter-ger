@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - LBank"
-BUILD_MARKER = "lbank-aiohttp-candles-2026-12-23-2252"
+BUILD_MARKER = "analysis-rejection-diagnostics-2026-12-23-2310"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -135,7 +135,12 @@ async def fetch_linear_ohlcv(session, market, timeframe, limit=100):
         raise RuntimeError(f"LBank returned zero valid candles for {symbol} {timeframe}: {raw[:200]}")
     return candles
 
-def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt):
+def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
+    def reject(reason):
+        if diagnostics is not None:
+            diagnostics.append(reason)
+        return None
+
     # Each candle: [timestamp, open, high, low, close, volume]
     if min(len(c15), len(c1h), len(c4h)) < 60:
         return None
@@ -313,8 +318,10 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                             fetch_linear_ohlcv(candle_session, market, "4h", limit=100),
                         )
                         candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
-                        signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
-                        return {"signal": signal, "candles_ok": candle_ok, "error": None}
+                        rejection = []
+                        signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=rejection)
+                        return {"signal": signal, "candles_ok": candle_ok, "error": None,
+                                "rejection_reason": rejection[0] if rejection else None}
                     except Exception as err:
                         return {"signal": None, "candles_ok": False, "error": type(err).__name__, "error_message": str(err)[:180], "symbol": symbol}
 
@@ -324,6 +331,11 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
         candle_success = sum(1 for x in results if x["candles_ok"])
         fetch_failures = [x for x in results if x["error"]]
         failure_samples = [{"symbol": x["symbol"], "type": x["error"], "message": x["error_message"]} for x in fetch_failures[:5]]
+        rejection_reasons = {}
+        for item in results:
+            reason = item.get("rejection_reason")
+            if reason:
+                rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
         found.sort(key=lambda x: (x["score"], x["turnover_24h_usdt"]), reverse=True)
         return {
             "exchange": "LBank",
@@ -335,6 +347,7 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
             "failure_types": sorted(set(x["error"] for x in fetch_failures)),
             "failure_samples": failure_samples,
             "analysis_rejected": candle_success - len(found),
+            "rejection_reasons": rejection_reasons,
             "signals_found": len(found),
             "risk_usdt": risk_usdt,
             "signals": found[:max(1, min(limit, 50))],
