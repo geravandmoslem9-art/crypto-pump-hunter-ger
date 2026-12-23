@@ -629,10 +629,14 @@ private fun HunterScreen() {
             busy=false
         }
     }
-    LaunchedEffect(autoRefresh, tab) {
+    LaunchedEffect(tab, timeframe) {
+        delay(300)
+        if (!busy) refresh()
+    }
+    LaunchedEffect(autoRefresh, tab, timeframe) {
         if (autoRefresh) {
             while (true) {
-                delay(if (tab <= 1) 120_000L else 60_000L)
+                delay(if (tab <= 1) 180_000L else 90_000L)
                 if (!busy) refresh()
             }
         }
@@ -643,7 +647,14 @@ private fun HunterScreen() {
             Text("رادار چندبازاره • تحلیل و پایش، بدون سفارش خودکار",style=MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},label={Text(t)}) }
+            tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."},label={Text(t)}) }
+        }
+        if (tab == 0 || tab == 1) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=4.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                listOf("15m" to "۱۵ دقیقه", "1h" to "۱ ساعت", "4h" to "۴ ساعت").forEach { (value, label) ->
+                    FilterChip(selected=timeframe==value,onClick={if(timeframe!=value){timeframe=value;lines=emptyList();status="تایم‌فریم تغییر کرد؛ اسکن تازه آغاز می‌شود."}},label={Text(label)})
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) { Text(status,style=MaterialTheme.typography.bodySmall); Text("آخرین دریافت: $lastUpdated",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary) }
@@ -672,7 +683,7 @@ private fun HunterScreen() {
                         4 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
                         else -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
                     })
-                    Spacer(Modifier.height(8.dp)); Text("برای دریافت داده واقعی این بخش، تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
+                    Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
                 } }
             }
             items(visibleLines) { line ->
