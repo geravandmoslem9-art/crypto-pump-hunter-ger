@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "multi-market-flow-scoring-2026-12-24-0100"
+BUILD_MARKER = "asset-review-confidence-filter-2026-12-24-0200"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -40,6 +40,25 @@ async def get_exchange():
             })
             await exchange.load_markets()
         return exchange
+
+
+# Conservative symbol heuristics: these are review flags, not proof of asset backing.
+POSSIBLE_NON_CRYPTO_BASES = {"GOLD", "SOXL", "SNDK", "TSLA", "AAPL", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "SPX", "NDX", "USO", "SLV"}
+
+
+def classify_market_asset(display_symbol):
+    base = str(display_symbol or "").split("/")[0].upper()
+    if base in POSSIBLE_NON_CRYPTO_BASES:
+        return {
+            "asset_class": "possible_tokenized_equity_or_commodity",
+            "asset_class_confidence": "heuristic_review_required",
+            "standard_crypto_candidate": False,
+        }
+    return {
+        "asset_class": "crypto_or_unverified_token",
+        "asset_class_confidence": "not_independently_verified",
+        "standard_crypto_candidate": True,
+    }
 
 
 def num(value, default=0.0):
@@ -627,9 +646,14 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
                         else:
                             flow_bias = "mixed_or_insufficient_sample"
                         confidence = "low" if large_count < 3 else ("medium" if large_count < 10 else "higher_sample_size")
-                        strength = min(100.0, abs(flow_ratio) * 100.0) * min(1.0, large_count / 10.0)
+                        # Do not award a meaningful strength score to fewer than 3 large prints.
+                        # A single trade can create a misleading +/-100% imbalance.
+                        strength = (min(100.0, abs(flow_ratio) * 100.0) * min(1.0, large_count / 10.0)
+                                    if large_count >= 3 else 0.0)
+                        asset_info = classify_market_asset(display_symbol)
                         return {
                             "category": cat, "symbol": display_symbol,
+                            **asset_info,
                             "sampled_trades": len(rows), "turnover_24h_usdt": round(turnover, 2),
                             "large_trade_count": large_count, "large_buy_count": buy_count,
                             "large_sell_count": sell_count,
@@ -654,7 +678,10 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
                 output.append(item)
             if failure:
                 failures.append(failure)
-        output.sort(key=lambda x: (x["flow_strength_score"], x["large_trade_count"], x["large_trade_net_flow_usdt"]), reverse=True)
+        # Keep possible stock/commodity-linked tickers visible but below ordinary crypto candidates.
+        output.sort(key=lambda x: (x["standard_crypto_candidate"], x["flow_strength_score"],
+                                   x["large_trade_count"], x["large_trade_net_flow_usdt"]), reverse=True)
+        asset_review_count = sum(1 for x in output if not x["standard_crypto_candidate"])
         return {
             "exchange": "LBank", "generated_at": datetime.now(timezone.utc).isoformat(),
             "category": category, "source": "LBank public recent-trades API",
@@ -662,7 +689,8 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
             "market_scan_failures": len(failures), "failure_samples": failures[:10],
             "large_trade_threshold_usdt": min_notional_usdt,
             "trades_sampled_per_market": trades_per_market,
-            "ranked_by": "normalized_large_flow_strength_then_sample_size",
+            "ranked_by": "asset_scope_then_confidence_filtered_normalized_large_flow_strength",
+            "markets_requiring_asset_review": asset_review_count,
             "markets": output[:limit],
             "note": "جریان معاملات بزرگِ قابل مشاهده در نمونه اخیر هر بازار است؛ کیف پول یا هویت نهنگ مشخص نمی‌شود و این نمونه کل جریان بازار نیست. رتبه‌بندی به‌تنهایی سیگنال خرید یا فروش نیست."
         }
