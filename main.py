@@ -308,7 +308,7 @@ async def config():
         "exchange": "LBank",
         "market_types": ["spot", "USDT-margined perpetual swaps"],
         "timeframes": ["15m", "1h", "4h"],
-        "news": {"enabled": True, "sources": ["CoinDesk", "Cointelegraph"], "refresh_cache_seconds": 300, "sentiment_is_heuristic": True},
+        "news": {"enabled": True, "sources": [name for name, _ in NEWS_FEEDS], "market_wide_radar": "/api/news/radar", "refresh_cache_seconds": 300, "sentiment_is_heuristic": True},
         "default_capital_usdt": 500,
         "default_risk_usdt": RISK_USDT_DEFAULT,
         "scan_limit": SCAN_LIMIT,
@@ -709,6 +709,10 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
 NEWS_FEEDS = [
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("Decrypt", "https://decrypt.co/feed"),
+    ("CryptoSlate", "https://cryptoslate.com/feed/"),
+    ("Bitcoin Magazine", "https://bitcoinmagazine.com/feed"),
+    ("SEC", "https://www.sec.gov/news/pressreleases.rss"),
 ]
 NEWS_CACHE = {}
 NEWS_CACHE_TTL = 300
@@ -952,6 +956,207 @@ async def attach_news_context(signals):
     # Limit RSS work to the strongest technically qualified candidates.
     enriched = await asyncio.gather(*(enrich(item) for item in signals[:10]))
     return list(enriched) + signals[10:]
+
+
+# Market-wide catalyst radar: one feed fetch, then cautious asset matching across LBank listings.
+RADAR_CACHE = {}
+RADAR_CACHE_TTL = 180
+RADAR_EXCLUDED_TICKERS = {
+    "ONE", "LINK", "GAS", "CAT", "HOT", "ACE", "S", "X", "A", "B", "C",
+    "AI", "ON", "IN", "OR", "AND", "THE", "US", "SEC", "ETF", "CEO",
+}
+RADAR_ASSET_NAMES = {
+    **NEWS_ALIASES,
+    "TRX": ["TRX", "Tron", "TRON"],
+    "DOT": ["DOT", "Polkadot"],
+    "LTC": ["LTC", "Litecoin"],
+    "BCH": ["BCH", "Bitcoin Cash"],
+    "TON": ["TON", "Toncoin", "The Open Network"],
+    "SUI": ["SUI", "Sui Network"],
+    "SHIB": ["SHIB", "Shiba Inu"],
+    "PEPE": ["PEPE", "Pepe token"],
+    "UNI": ["UNI", "Uniswap"],
+    "NEAR": ["NEAR", "NEAR Protocol"],
+    "ATOM": ["ATOM", "Cosmos"],
+    "FIL": ["FIL", "Filecoin"],
+    "APT": ["APT", "Aptos"],
+    "ARB": ["ARB", "Arbitrum"],
+    "OP": ["OP", "Optimism"],
+    "POL": ["POL", "Polygon"],
+    "MATIC": ["MATIC", "Polygon"],
+    "XLM": ["XLM", "Stellar"],
+    "HBAR": ["HBAR", "Hedera"],
+    "ICP": ["ICP", "Internet Computer"],
+    "ETC": ["ETC", "Ethereum Classic"],
+    "INJ": ["INJ", "Injective"],
+    "WIF": ["WIF", "dogwifhat"],
+    "BONK": ["BONK", "Bonk"],
+    "FLOKI": ["FLOKI", "Floki"],
+    "CRO": ["CRO", "Cronos", "Crypto.com"],
+}
+RADAR_FIGURES = {
+    "Elon Musk": ["elon musk", "@elonmusk"],
+    "Donald Trump": ["donald trump", "@realDonaldTrump"],
+    "CZ": ["changpeng zhao", "cz binance", "@cz_binance"],
+    "Vitalik Buterin": ["vitalik buterin", "@vitalikbuterin"],
+}
+
+def _radar_patterns():
+    mapping = {}
+    for symbol, aliases in RADAR_ASSET_NAMES.items():
+        mapping[symbol] = aliases
+    # Add longer LBank-listed tickers dynamically. Short/common tickers are excluded to reduce false matches.
+    try:
+        ex = exchange
+        if ex and ex.markets:
+            for market in ex.markets.values():
+                base = str(market.get("base") or "").upper()
+                if len(base) >= 4 and base not in RADAR_EXCLUDED_TICKERS:
+                    mapping.setdefault(base, [base])
+    except Exception:
+        pass
+    patterns = {}
+    for symbol, aliases in mapping.items():
+        if symbol in RADAR_EXCLUDED_TICKERS:
+            continue
+        compiled = []
+        for alias in aliases:
+            alias = str(alias).strip()
+            if len(alias) < 3:
+                continue
+            compiled.append(re.compile(
+                r"(?<![A-Z0-9])" + re.escape(alias) + r"(?![A-Z0-9])",
+                re.IGNORECASE
+            ))
+        if compiled:
+            patterns[symbol] = compiled
+    return patterns
+
+def _radar_figure_mentions(text):
+    lower = text.lower()
+    found = []
+    for figure, aliases in RADAR_FIGURES.items():
+        if any(alias.lower() in lower for alias in aliases):
+            found.append(figure)
+    return found
+
+def _radar_persian_category(category):
+    return {
+        "listing": "لیست‌شدن یا حذف از صرافی",
+        "partnership": "همکاری یا مشارکت",
+        "upgrade": "ارتقای شبکه یا محصول",
+        "regulatory": "خبر حقوقی یا مقرراتی",
+        "security": "هک یا رخداد امنیتی",
+        "macro": "خبر اقتصاد کلان",
+        "other": "سایر رویدادها",
+    }.get(category, "سایر رویدادها")
+
+@app.get("/api/news/radar")
+async def market_news_radar(hours: int = 24, limit: int = 50):
+    """Market-wide public RSS catalyst radar. It does not claim social or wallet verification."""
+    if hours < 1 or hours > 168:
+        raise HTTPException(400, "hours must be between 1 and 168")
+    if limit < 1 or limit > 100:
+        raise HTTPException(400, "limit must be between 1 and 100")
+    cache_key = (hours, limit)
+    now = time.time()
+    cached = RADAR_CACHE.get(cache_key)
+    if cached and now - cached[0] < RADAR_CACHE_TTL:
+        result = dict(cached[1])
+        result["cache_hit"] = True
+        return result
+
+    timeout = aiohttp.ClientTimeout(total=18, connect=6)
+    errors, raw_items = [], []
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        results = await asyncio.gather(
+            *(_fetch_news_feed(session, source, url) for source, url in NEWS_FEEDS),
+            return_exceptions=True,
+        )
+    for (source, _), result in zip(NEWS_FEEDS, results):
+        if isinstance(result, Exception):
+            errors.append({"source": source, "error": type(result).__name__, "message": str(result)[:140]})
+        else:
+            raw_items.extend(result)
+
+    patterns = _radar_patterns()
+    cutoff = datetime.now(timezone.utc).timestamp() - hours * 3600
+    alerts, seen = [], set()
+    for item in raw_items:
+        published = item.get("published_at")
+        if published:
+            try:
+                if datetime.fromisoformat(published).timestamp() < cutoff:
+                    continue
+            except ValueError:
+                pass
+        searchable = item["title"] + " " + item["summary"]
+        assets = []
+        for symbol, compiled in patterns.items():
+            if any(pattern.search(searchable) for pattern in compiled):
+                assets.append(symbol)
+        figures = _radar_figure_mentions(searchable)
+        # Keep macro and named-public-figure headlines even when no coin ticker is matched.
+        category = _news_category(searchable)
+        if not assets and not figures and category != "macro":
+            continue
+        key = re.sub(r"\\W+", "", item["title"].lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        sentiment, impact, confidence = _news_sentiment(searchable)
+        if category == "security" and sentiment == "unclassified":
+            sentiment, impact, confidence = "negative_hint", -5, "low"
+        if category in ("listing", "partnership", "upgrade") and sentiment == "unclassified":
+            sentiment, impact, confidence = "positive_hint", 2, "low"
+        if category in ("regulatory", "security") and sentiment == "unclassified":
+            sentiment, impact, confidence = "negative_hint", -2, "low"
+        alerts.append({
+            **item,
+            "assets": sorted(set(assets)),
+            "figures_mentioned": figures,
+            "category": category,
+            "category_fa": _radar_persian_category(category),
+            "sentiment_hint": sentiment,
+            "sentiment_fa": {"positive_hint": "نشانه مثبت", "negative_hint": "نشانه منفی",
+                             "mixed": "ترکیبی", "unclassified": "نامشخص"}.get(sentiment, "نامشخص"),
+            "news_context_score": impact,
+            "classification_confidence": confidence,
+            "verification_status": "رسانه‌ای؛ اصل ادعا مستقلاً راستی‌آزمایی نشده",
+            "price_volume_confirmation": "not_checked",
+            "wallet_claim_policy": "اشاره به کیف پول یا انتقال توکن، مالکیت یا حمایت را ثابت نمی‌کند",
+            "importance": "high" if figures or category in ("security", "regulatory", "listing") else "normal",
+        })
+    alerts.sort(key=lambda x: (x["importance"] == "high", x["published_at"] or ""), reverse=True)
+    response = {
+        "exchange": "multi_source_public_rss",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "hours": hours,
+        "sources_configured": [name for name, _ in NEWS_FEEDS],
+        "sources_succeeded": len(NEWS_FEEDS) - len(errors),
+        "source_errors": errors,
+        "raw_headlines_seen": len(raw_items),
+        "alerts_found": len(alerts),
+        "alerts": alerts[:limit],
+        "coverage": "دارایی‌های شناخته‌شده و نمادهای بلندتر فهرست‌شده در LBank؛ تطبیق نمادهای کوتاه و مبهم عمداً محدود شده است",
+        "social_monitoring": {
+            "enabled": False,
+            "reason": "برای رصد زنده و قابل اتکای X یا Truth Social به API یا منبع مجاز نیاز است؛ نام چهره در خبر RSS به‌معنای تأیید پست اصلی نیست",
+            "figures_detected_in_news": sorted({name for alert in alerts for name in alert["figures_mentioned"]}),
+        },
+        "wallet_monitoring": {
+            "enabled": False,
+            "reason": "بدون آدرس عمومیِ تأییدشده و داده آن‌چین، مالکیت شخصی/شرکتی یا حمایت یک فرد قابل اثبات نیست",
+        },
+        "alert_policy": {
+            "news_alert": "خبر مهم می‌تواند پیش از حرکت قیمت نمایش داده شود",
+            "news_plus_money_alert": "تا زمان اتصال تأیید حجم، معاملات بزرگ و ساختار نمودار صادر نمی‌شود",
+            "headline_alone_never_creates_trade_signal": True,
+        },
+        "note": "این رادار خبرهای RSS را خودکار بین نمادها تطبیق می‌دهد. احساس خبر با کلیدواژه تخمین زده می‌شود و به‌معنای تأیید صحت یا اثر قطعی بر قیمت نیست. برای هشدار خبر+جریان پول باید داده قیمت، حجم و معاملات بزرگ هم‌زمان تأیید شوند.",
+    }
+    RADAR_CACHE[cache_key] = (now, response)
+    return response
 
 
 @app.on_event("shutdown")
