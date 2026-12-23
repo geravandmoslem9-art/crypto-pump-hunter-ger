@@ -1325,3 +1325,148 @@ async def shutdown():
     if exchange is not None:
         await exchange.close()
         exchange = None
+
+
+# Cross-market flow hunter: combines recent large prints with closed 15m price/volume.
+FLOW_SCAN_CACHE = {}
+FLOW_SCAN_CACHE_TTL = 20
+
+@app.get("/api/flow/scan")
+async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
+                           trades_per_market: int = 100, limit: int = 30):
+    """Rank spot/futures money-flow candidates; watchlist only, never auto-executes."""
+    if markets < 5 or markets > 30:
+        raise HTTPException(400, "markets must be between 5 and 30")
+    if min_notional_usdt < 100 or min_notional_usdt > 10000000:
+        raise HTTPException(400, "min_notional_usdt must be between 100 and 10000000")
+    if trades_per_market < 20 or trades_per_market > 100:
+        raise HTTPException(400, "trades_per_market must be between 20 and 100")
+    if limit < 1 or limit > 100:
+        raise HTTPException(400, "limit must be between 1 and 100")
+
+    cache_key = (markets, min_notional_usdt, trades_per_market, limit)
+    now = time.time()
+    cached = FLOW_SCAN_CACHE.get(cache_key)
+    if cached and now - cached[0] < FLOW_SCAN_CACHE_TTL:
+        result = dict(cached[1])
+        result["cache_hit"] = True
+        return result
+
+    flow = await scan_large_trade_flows(
+        category="both", min_notional_usdt=min_notional_usdt,
+        markets=markets, trades_per_market=trades_per_market, limit=100
+    )
+    candidates = {}
+    for row in flow.get("markets", []):
+        base = str(row.get("symbol", "")).split("/")[0].split(":")[0].upper()
+        if not base:
+            continue
+        candidates.setdefault(base, {})[row.get("category")] = row
+
+    timeout = aiohttp.ClientTimeout(total=30, connect=8)
+    semaphore = asyncio.Semaphore(3)
+
+    async def inspect_asset(base, paired):
+        result = {"asset": base, "spot_flow": paired.get("spot"),
+                  "futures_flow": paired.get("linear")}
+        async def candle_check(category):
+            symbol = f"{base.lower()}_usdt" if category == "spot" else f"{base}USDT"
+            async with semaphore:
+                candles = await fetch_lbank_ohlcv(
+                    session, symbol, category, "15m", limit=60
+                )
+            if len(candles) < 22:
+                raise RuntimeError("insufficient_15m_candles")
+            closed = candles[:-1]
+            latest = closed[-1]
+            prior = [num(x[5]) for x in closed[-21:-1]]
+            average = sum(prior) / len(prior) if prior else 0
+            ratio = num(latest[5]) / average if average > 0 else 0
+            change = ((latest[4] / latest[1]) - 1) * 100 if latest[1] > 0 else 0
+            return {"price_change_15m_pct": round(change, 3),
+                    "volume_ratio_15m": round(ratio, 2),
+                    "volume_spike": ratio >= 1.5,
+                    "price_direction": "up" if change > 0 else ("down" if change < 0 else "flat"),
+                    "candle_timestamp": int(latest[0])}
+        checks = await asyncio.gather(
+            candle_check("spot"), candle_check("linear"), return_exceptions=True
+        )
+        for category, check in zip(("spot", "linear"), checks):
+            result[category + "_market"] = (
+                check if not isinstance(check, Exception) else
+                {"status": "unavailable", "error": type(check).__name__,
+                 "message": str(check)[:100]}
+            )
+        spot = result["spot_market"]
+        futures = result["linear_market"]
+        spot_ok = isinstance(spot, dict) and spot.get("volume_spike")
+        futures_ok = isinstance(futures, dict) and futures.get("volume_spike")
+        spot_flow = paired.get("spot") or {}
+        fut_flow = paired.get("linear") or {}
+        buy_spot = spot_flow.get("flow_bias") == "buy_pressure_in_sample"
+        buy_futures = fut_flow.get("flow_bias") == "buy_pressure_in_sample"
+        sell_spot = spot_flow.get("flow_bias") == "sell_pressure_in_sample"
+        sell_futures = fut_flow.get("flow_bias") == "sell_pressure_in_sample"
+        spot_up = isinstance(spot, dict) and spot.get("price_direction") == "up"
+        futures_up = isinstance(futures, dict) and futures.get("price_direction") == "up"
+        spot_down = isinstance(spot, dict) and spot.get("price_direction") == "down"
+        futures_down = isinstance(futures, dict) and futures.get("price_direction") == "down"
+        buy_aligned = (buy_spot and spot_up) or (buy_futures and futures_up)
+        sell_aligned = (sell_spot and spot_down) or (sell_futures and futures_down)
+        divergence = (buy_spot and sell_futures) or (sell_spot and buy_futures)
+        score = 0
+        if buy_spot: score += 20
+        if buy_futures: score += 15
+        if spot_ok: score += 15
+        if futures_ok: score += 10
+        if spot_up: score += 10
+        if futures_up: score += 10
+        if buy_aligned: score += 10
+        if divergence: score -= 15
+        result.update({
+            "flow_score": max(0, min(100, score)),
+            "buy_pressure_aligned_with_price": buy_aligned,
+            "sell_pressure_aligned_with_price": sell_aligned,
+            "spot_futures_flow_divergence": divergence,
+            "early_watch": bool(buy_aligned and (spot_ok or futures_ok) and not divergence),
+            "classification": (
+                "هشدار رصد: فشار خرید همراه با قیمت و افزایش حجم" if buy_aligned and (spot_ok or futures_ok) and not divergence else
+                "اختلاف جریان اسپات و فیوچرز؛ احتیاط" if divergence else
+                "فشار فروش هم‌جهت با قیمت" if sell_aligned else
+                "نیازمند تأیید بیشتر"
+            ),
+            "execution": "watch_only_no_order",
+        })
+        return result
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        inspected = await asyncio.gather(*(
+            inspect_asset(base, paired) for base, paired in list(candidates.items())[:markets]
+        ), return_exceptions=True)
+
+    rows, failures = [], []
+    for item in inspected:
+        if isinstance(item, Exception):
+            failures.append({"type": type(item).__name__, "message": str(item)[:120]})
+        else:
+            rows.append(item)
+    rows.sort(key=lambda x: (x["early_watch"], not x["spot_futures_flow_divergence"],
+                             x["flow_score"]), reverse=True)
+    response = {
+        "exchange": "LBank", "generated_at": datetime.now(timezone.utc).isoformat(),
+        "engine": "cross_market_money_flow_hunter_v1",
+        "markets_scanned": len(rows), "scan_failures": len(failures),
+        "failure_samples": failures[:5], "large_trade_source": flow.get("source"),
+        "large_trade_threshold_usdt": min_notional_usdt,
+        "trades_sampled_per_market": trades_per_market,
+        "ranked_candidates": rows[:limit],
+        "method": "اسکن معاملات بزرگ نمونه‌شده در اسپات و فیوچرز + کندل بسته‌شده ۱۵ دقیقه‌ای + نسبت حجم به میانگین ۲۰ کندل قبلی",
+        "limitations": [
+            "معاملات عمومی اخیر نمونه هستند و کل جریان سفارش‌ها یا همه معاملات بازار را نشان نمی‌دهند.",
+            "افزایش حجم یا فشار خرید، هویت نهنگ یا ورود قطعی پول هوشمند را ثابت نمی‌کند.",
+            "این خروجی فهرست رصد است، نه توصیه ورود؛ سیگنال تکنیکال چندتایم‌فریمی در مسیر جداگانه بررسی می‌شود."
+        ],
+        "execution": "signals_only_no_automatic_orders"
+    }
+    FLOW_SCAN_CACHE[cache_key] = (now, response)
+    return response
