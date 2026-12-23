@@ -1079,6 +1079,10 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
         else:
             raw_items.extend(result)
 
+    try:
+        await get_exchange()
+    except Exception:
+        pass
     patterns = _radar_patterns()
     cutoff = datetime.now(timezone.utc).timestamp() - hours * 3600
     alerts, seen = [], set()
@@ -1100,7 +1104,7 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
         category = _news_category(searchable)
         if not assets and not figures and category != "macro":
             continue
-        key = re.sub(r"\\W+", "", item["title"].lower())
+        key = re.sub(r"\W+", "", item["title"].lower())
         if key in seen:
             continue
         seen.add(key)
