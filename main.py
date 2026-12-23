@@ -1014,12 +1014,12 @@ def _news_item_search_text(item):
     # Bitcoin Magazine appends a repeated headline and attribution footer;
     # neither should create extra asset matches.
     summary = re.sub(
-        r"(?is)\\bthis post\\b.*?\\bfirst appeared on\\b.*$",
+        r"(?is)\bthis post\b.*?\bfirst appeared on\b.*$",
         " ",
         summary,
     )
     summary = re.sub(
-        r"(?is)\\bread the full story on\\b.*$",
+        r"(?is)\bread the full story on\b.*$",
         " ",
         summary,
     )
