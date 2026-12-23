@@ -600,13 +600,23 @@ async def combined_opportunities(risk_usdt: float = RISK_USDT_DEFAULT,
             "technical_scans": {
                 "futures_considered": futures_result.get("liquid_markets_considered", 0) if not isinstance(futures_result, Exception) else 0,
                 "spot_considered": spot_result.get("liquid_markets_considered", 0) if not isinstance(spot_result, Exception) else 0,
+                "futures_candles_success": futures_result.get("candle_data_success", 0) if not isinstance(futures_result, Exception) else 0,
+                "spot_candles_success": spot_result.get("candle_data_success", 0) if not isinstance(spot_result, Exception) else 0,
                 "futures_signals": futures_result.get("signals_found", 0) if not isinstance(futures_result, Exception) else 0,
                 "spot_signals": spot_result.get("signals_found", 0) if not isinstance(spot_result, Exception) else 0,
+                "futures_rejection_reasons": futures_result.get("rejection_reasons", {}) if not isinstance(futures_result, Exception) else {},
+                "spot_rejection_reasons": spot_result.get("rejection_reasons", {}) if not isinstance(spot_result, Exception) else {},
             },
             "flow_scan": {
                 "markets_scanned": flow_result.get("markets_scanned", 0) if not isinstance(flow_result, Exception) else 0,
                 "failures": flow_result.get("scan_failures", 0) if not isinstance(flow_result, Exception) else 0,
+                "large_trade_threshold_usdt": flow_result.get("large_trade_threshold_usdt") if not isinstance(flow_result, Exception) else None,
             },
+            "flow_observations": (
+                flow_result.get("ranked_candidates", [])[:10]
+                if not isinstance(flow_result, Exception) else []
+            ),
+            "flow_observations_note_fa": "این موارد فقط مشاهدات جریان معاملات نمونه‌شده‌اند؛ سیگنال ورود نیستند و ممکن است تأیید تکنیکال نداشته باشند.",
             "source_errors": source_errors,
             "opportunities_found": len(opportunities),
             "opportunities": opportunities[:limit],
