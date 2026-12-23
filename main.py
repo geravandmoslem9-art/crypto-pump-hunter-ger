@@ -262,12 +262,13 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                     signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
                     return {"signal": signal, "candles_ok": candle_ok, "error": None}
                 except Exception as err:
-                    return {"signal": None, "candles_ok": False, "error": type(err).__name__}
+                    return {"signal": None, "candles_ok": False, "error": type(err).__name__, "error_message": str(err)[:180], "symbol": symbol}
 
         results = await asyncio.gather(*(scan(x) for x in selected))
         found = [x["signal"] for x in results if x["signal"]]
         candle_success = sum(1 for x in results if x["candles_ok"])
-        fetch_failures = [x["error"] for x in results if x["error"]]
+        fetch_failures = [x for x in results if x["error"]]
+        failure_samples = [{"symbol": x["symbol"], "type": x["error"], "message": x["error_message"]} for x in fetch_failures[:5]]
         found.sort(key=lambda x: (x["score"], x["turnover_24h_usdt"]), reverse=True)
         return {
             "exchange": "LBank",
@@ -276,7 +277,8 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
             "liquid_markets_considered": len(selected),
             "candle_data_success": candle_success,
             "candle_fetch_failures": len(fetch_failures),
-            "failure_types": sorted(set(fetch_failures)),
+            "failure_types": sorted(set(x["error"] for x in fetch_failures)),
+            "failure_samples": failure_samples,
             "analysis_rejected": candle_success - len(found),
             "signals_found": len(found),
             "risk_usdt": risk_usdt,
