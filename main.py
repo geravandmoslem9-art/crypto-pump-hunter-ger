@@ -143,21 +143,21 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
 
     # Each candle: [timestamp, open, high, low, close, volume]
     if min(len(c15), len(c1h), len(c4h)) < 60:
-        return None
+        return reject("insufficient_candles")
 
     close15 = [x[4] for x in c15]
     close1h = [x[4] for x in c1h]
     close4h = [x[4] for x in c4h]
     last = close15[-1]
     if last <= 0:
-        return None
+        return reject("invalid_price")
 
     e20_1h, e50_1h = ema(close1h[-80:], 20), ema(close1h[-100:], 50)
     e20_4h, e50_4h = ema(close4h[-80:], 20), ema(close4h[-100:], 50)
     r = rsi(close15)
     a = atr(c15)
     if None in (e20_1h, e50_1h, e20_4h, e50_4h, r, a) or a <= 0:
-        return None
+        return reject("indicator_unavailable")
 
     volumes = [num(x[5]) for x in c15]
     avg_vol = sum(volumes[-21:-1]) / 20
@@ -212,16 +212,16 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
 
     # Conservative filter: no signal unless score and trend/sweep evidence agree.
     if score < 60 or not reasons:
-        return None
+        return reject("score_below_60")
     if direction == "LONG" and not (trend_long or bullish_sweep):
-        return None
+        return reject("missing_long_confirmation")
     if direction == "SHORT" and not (trend_short or bearish_sweep):
-        return None
+        return reject("missing_short_confirmation")
 
     stop_distance = max(a * 1.2, last * 0.0025)
     stop_pct = stop_distance / last
     if stop_pct > 0.012:
-        return None
+        return reject("stop_distance_over_1_2_percent")
     entry = last
     stop = entry - stop_distance if direction == "LONG" else entry + stop_distance
     target1 = entry + stop_distance if direction == "LONG" else entry - stop_distance
