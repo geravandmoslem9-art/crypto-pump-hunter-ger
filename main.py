@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - LBank"
-BUILD_MARKER = "analysis-rejection-diagnostics-2026-12-23-2310"
+BUILD_MARKER = "closed-candle-volume-rsi-filters-2026-12-23-2340"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -142,8 +142,10 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
         return None
 
     # Each candle: [timestamp, open, high, low, close, volume]
-    if min(len(c15), len(c1h), len(c4h)) < 60:
+    # The newest candle may still be forming; analyze only fully closed candles.
+    if min(len(c15), len(c1h), len(c4h)) < 61:
         return reject("insufficient_candles")
+    c15, c1h, c4h = c15[:-1], c1h[:-1], c4h[:-1]
 
     close15 = [x[4] for x in c15]
     close1h = [x[4] for x in c1h]
@@ -162,8 +164,10 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
     volumes = [num(x[5]) for x in c15]
     avg_vol = sum(volumes[-21:-1]) / 20
     vol_ratio = volumes[-1] / avg_vol if avg_vol > 0 else 0
+    if vol_ratio < 1.2:
+        return reject("volume_not_confirmed")
 
-    # Ignore the current candle for swing references to reduce repainting.
+    # Use completed candles only for swing references and breakout confirmation.
     lookback = c15[-21:-1]
     prior_high = max(x[2] for x in lookback)
     prior_low = min(x[3] for x in lookback)
@@ -209,6 +213,12 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
     direction = "LONG" if long_points >= short_points else "SHORT"
     score = max(long_points, short_points)
     reasons = long_reasons if direction == "LONG" else short_reasons
+
+    # Avoid chasing extended moves after an overbought/oversold 15m reading.
+    if direction == "LONG" and r > 68:
+        return reject("rsi_overbought")
+    if direction == "SHORT" and r < 32:
+        return reject("rsi_oversold")
 
     # Conservative filter: no signal unless score and trend/sweep evidence agree.
     if score < 60 or not reasons:
