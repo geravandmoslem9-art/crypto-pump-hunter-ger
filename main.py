@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "spot-futures-dual-market-scanner-2026-12-24-0010"
+BUILD_MARKER = "large-trades-flow-monitor-2026-12-24-0030"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -457,6 +457,89 @@ async def spot_signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                 "note": "سیگنال تحلیلی بازار اسپات است؛ سفارش خودکار ثبت نمی‌شود و ورود نیازمند بررسی دستی است."}
     except Exception as err:
         raise HTTPException(502, f"LBank spot scan unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+async def fetch_recent_trades(session, category, symbol, limit=100):
+    """Fetch public recent executions for spot or linear futures."""
+    payload = {"category": category, "symbol": symbol, "limit": min(max(int(limit), 1), 100)}
+    headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
+    async with session.post("https://openapi.lbank.com/api/v3/market/trades",
+                            json=payload, headers=headers) as response:
+        raw = await response.text()
+        if response.status != 200:
+            raise RuntimeError(f"LBank trades HTTP {response.status}: {raw[:200]}")
+    body = json.loads(raw)
+    if not isinstance(body, dict) or str(body.get("code")) != "200":
+        raise RuntimeError(f"LBank trades API error: {raw[:200]}")
+    data = body.get("data") or {}
+    return data.get("list", []) if isinstance(data, dict) else data
+
+
+@app.get("/api/whales")
+async def whale_activity(category: str = "linear", symbol: str = "BTCUSDT",
+                         min_notional_usdt: float = 10000, limit: int = 100):
+    """Detect unusually large public prints; this does not identify wallet owners."""
+    if category not in ("spot", "linear"):
+        raise HTTPException(400, "category must be spot or linear")
+    if min_notional_usdt < 100 or min_notional_usdt > 10000000:
+        raise HTTPException(400, "min_notional_usdt must be between 100 and 10000000")
+    if limit < 1 or limit > 100:
+        raise HTTPException(400, "limit must be between 1 and 100")
+    raw_symbol = symbol.strip()
+    if not raw_symbol or len(raw_symbol) > 30 or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for ch in raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    normalized = raw_symbol.lower() if category == "spot" else raw_symbol.upper()
+    timeout = aiohttp.ClientTimeout(total=15)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            rows = await fetch_recent_trades(session, category, normalized, limit)
+        trades = []
+        buy_total = sell_total = large_buy = large_sell = 0.0
+        now_ms = int(time.time() * 1000)
+        for row in rows:
+            try:
+                price = num(row.get("price"))
+                qty = num(row.get("size"))
+                notional = price * qty
+                side = str(row.get("side", "")).upper()
+                ts = int(float(row.get("ts", 0)))
+                if price <= 0 or qty <= 0 or side not in ("BUY", "SELL"):
+                    continue
+                if side == "BUY":
+                    buy_total += notional
+                else:
+                    sell_total += notional
+                is_large = notional >= min_notional_usdt
+                if is_large and side == "BUY":
+                    large_buy += notional
+                elif is_large and side == "SELL":
+                    large_sell += notional
+                trades.append({"side": side, "price": price, "quantity": qty,
+                               "notional_usdt": round(notional, 2), "timestamp_ms": ts,
+                               "age_seconds": max(0, round((now_ms-ts)/1000, 1)),
+                               "large_trade": is_large})
+            except (AttributeError, TypeError, ValueError):
+                continue
+        large = [t for t in trades if t["large_trade"]]
+        trades.sort(key=lambda t: t["timestamp_ms"], reverse=True)
+        return {
+            "exchange": "LBank", "category": category, "symbol": normalized,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "source": "LBank public recent-trades API",
+            "sampled_trades": len(trades), "large_trade_threshold_usdt": min_notional_usdt,
+            "large_trade_count": len(large),
+            "large_buy_count": sum(1 for t in large if t["side"] == "BUY"),
+            "large_sell_count": sum(1 for t in large if t["side"] == "SELL"),
+            "large_buy_volume_usdt": round(large_buy, 2),
+            "large_sell_volume_usdt": round(large_sell, 2),
+            "all_buy_volume_usdt": round(buy_total, 2),
+            "all_sell_volume_usdt": round(sell_total, 2),
+            "large_trade_net_flow_usdt": round(large_buy-large_sell, 2),
+            "large_trades": [t for t in trades if t["large_trade"]][:30],
+            "note": "این داده فقط معاملات بزرگِ قابل مشاهده در LBank را نشان می‌دهد؛ هویت یا کیف پول نهنگ مشخص نمی‌شود و کل جریان بازار را پوشش نمی‌دهد."
+        }
+    except Exception as err:
+        raise HTTPException(502, f"LBank recent trades unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 @app.on_event("shutdown")
