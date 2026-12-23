@@ -302,7 +302,7 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
         http_timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=http_timeout) as candle_session:
 
-                async def scan(item):
+            async def scan(item):
                 turnover, symbol, ticker = item
                 async with sem:
                     try:
