@@ -38,7 +38,7 @@ private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://cryptocurrency.cv"
 private const val WHALES = "https://api.blockmetric.io"
 private const val MIN_TURNOVER_USDT = 100000.0
-private const val MAX_CANDIDATES = 12
+private const val MAX_CANDIDATES = 8
 private const val MIN_SIGNAL_SCORE = 68
 
 private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
@@ -593,6 +593,7 @@ private fun HunterScreen() {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
+    var lastAutoLoadKey by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var autoRefresh by remember { mutableStateOf(false) }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
@@ -611,7 +612,7 @@ private fun HunterScreen() {
                         0,1 -> {
                             val r = scanAll(if(tab==0) "linear" else "spot", timeframe)
                             listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
-                                r.signals.map { s -> s.symbol+" • "+s.side+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.reasons.joinToString("؛ ") }
+                                r.signals.map { s -> s.symbol+" • "+s.side+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nنسبت سود به زیان "+String.format(Locale.US,"%.2fR",abs(s.target1-s.entry)/abs(s.entry-s.stop))+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.decisionReason+"\n"+s.reasons.joinToString("؛ ") }
                         }
                         2 -> {
                             val n=fetchNews(); val people=n.filter { a -> trackedPeople.any { a.text.contains(it) } }
@@ -629,9 +630,13 @@ private fun HunterScreen() {
             busy=false
         }
     }
-    LaunchedEffect(tab, timeframe) {
-        delay(300)
-        if (!busy) refresh()
+    LaunchedEffect(tab, timeframe, busy) {
+        val key = "$tab:$timeframe"
+        if (!busy && lastAutoLoadKey != key) {
+            delay(250)
+            lastAutoLoadKey = key
+            refresh()
+        }
     }
     LaunchedEffect(autoRefresh, tab, timeframe) {
         if (autoRefresh) {
