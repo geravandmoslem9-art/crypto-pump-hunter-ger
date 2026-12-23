@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "rss-publisher-footer-filter-2026-12-24-0645"
+BUILD_MARKER = "news-market-flow-confirmation-2026-12-24-0715"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -1087,6 +1087,123 @@ def _radar_persian_category(category):
         "other": "سایر رویدادها",
     }.get(category, "سایر رویدادها")
 
+
+
+async def _radar_confirm_one_market(session, base, category):
+    """Check closed 15m candle volume/price and recent public trade flow for one LBank market."""
+    symbol = f"{base}usdt" if category == "spot" else f"{base}USDT"
+    candle_task = fetch_lbank_ohlcv(session, symbol, category, "15m", limit=60)
+    trade_task = fetch_recent_trades(session, category, symbol, limit=100)
+    candles, rows = await asyncio.gather(candle_task, trade_task)
+
+    # Ignore the still-forming candle.
+    if len(candles) < 22:
+        raise RuntimeError("insufficient_15m_candles")
+    closed = candles[:-1]
+    latest = closed[-1]
+    prior_volumes = [num(x[5]) for x in closed[-21:-1]]
+    avg_volume = sum(prior_volumes) / len(prior_volumes) if prior_volumes else 0
+    volume_ratio = num(latest[5]) / avg_volume if avg_volume > 0 else 0
+    price_change_pct = ((latest[4] / latest[1]) - 1) * 100 if latest[1] > 0 else 0
+
+    buy_large = sell_large = 0.0
+    large_count = 0
+    for row in rows:
+        price, qty = num(row.get("price")), num(row.get("size"))
+        side = str(row.get("side", "")).upper()
+        value = price * qty
+        if price <= 0 or qty <= 0 or side not in ("BUY", "SELL"):
+            continue
+        if value >= 1000:
+            large_count += 1
+            if side == "BUY":
+                buy_large += value
+            else:
+                sell_large += value
+
+    gross = buy_large + sell_large
+    imbalance = ((buy_large - sell_large) / gross * 100) if gross > 0 else 0
+    flow = "buy" if large_count >= 3 and imbalance >= 15 else (
+        "sell" if large_count >= 3 and imbalance <= -15 else "mixed_or_insufficient"
+    )
+    direction = "up" if price_change_pct > 0 else ("down" if price_change_pct < 0 else "flat")
+    volume_confirmed = volume_ratio >= 1.5
+    aligned = (flow == "buy" and direction == "up") or (flow == "sell" and direction == "down")
+    money_confirmed = volume_confirmed and aligned
+    return {
+        "category": category,
+        "symbol": f"{base}/USDT",
+        "price_change_15m_pct": round(price_change_pct, 3),
+        "volume_ratio_15m": round(volume_ratio, 2),
+        "large_trade_count": large_count,
+        "large_buy_volume_usdt": round(buy_large, 2),
+        "large_sell_volume_usdt": round(sell_large, 2),
+        "large_trade_imbalance_pct": round(imbalance, 2),
+        "large_trade_flow": flow,
+        "price_direction_15m": direction,
+        "volume_confirmed": volume_confirmed,
+        "price_and_large_flow_aligned": aligned,
+        "news_plus_money_confirmed": money_confirmed,
+        "sample_scope": "آخرین کندل بسته‌شده ۱۵ دقیقه‌ای و حداکثر ۱۰۰ معامله عمومی اخیر",
+    }
+
+
+async def _radar_confirm_asset(session, base, semaphore):
+    results = []
+    for category in ("spot", "linear"):
+        async with semaphore:
+            try:
+                results.append(await _radar_confirm_one_market(session, base, category))
+            except Exception as err:
+                results.append({
+                    "category": category, "symbol": f"{base}/USDT",
+                    "status": "unavailable", "error": type(err).__name__,
+                    "message": str(err)[:120],
+                })
+    return base, results
+
+
+async def _radar_attach_market_confirmation(alerts):
+    """Bounded market checks: at most six distinct matched assets per radar refresh."""
+    bases = []
+    for alert in alerts:
+        for base in alert.get("assets", []):
+            if base not in bases:
+                bases.append(base)
+            if len(bases) >= 6:
+                break
+        if len(bases) >= 6:
+            break
+    if not bases:
+        return alerts, {"assets_checked": 0, "market_checks": 0, "failures": 0}
+
+    semaphore = asyncio.Semaphore(2)
+    timeout = aiohttp.ClientTimeout(total=18, connect=6)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        checked = await asyncio.gather(
+            *(_radar_confirm_asset(session, base, semaphore) for base in bases)
+        )
+    by_asset = {base: rows for base, rows in checked}
+    for alert in alerts:
+        matched = [by_asset[base] for base in alert.get("assets", []) if base in by_asset]
+        flat = [row for group in matched for row in group]
+        alert["market_confirmation"] = flat
+        confirmed = [row for row in flat if row.get("news_plus_money_confirmed")]
+        alert["price_volume_confirmation"] = (
+            "confirmed_in_spot_or_futures_sample" if confirmed else
+            ("checked_no_confirmation" if flat else "not_checked_asset_outside_top_six")
+        )
+        alert["news_plus_money_alert"] = bool(confirmed)
+    failures = sum(1 for _, rows in checked for row in rows if row.get("status") == "unavailable")
+    return alerts, {
+        "assets_checked": len(bases),
+        "market_checks": sum(len(rows) for _, rows in checked),
+        "failures": failures,
+        "method": "15m closed candle volume + price direction + recent public large-trade sample",
+        "limit": "حداکثر ۶ دارایی یکتا در هر نوبت رادار؛ دو بازار اسپات و فیوچرز",
+    }
+
+
 @app.get("/api/news/radar")
 async def market_news_radar(hours: int = 24, limit: int = 50):
     """Market-wide public RSS catalyst radar. It does not claim social or wallet verification."""
@@ -1167,7 +1284,8 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
             "wallet_claim_policy": "اشاره به کیف پول یا انتقال توکن، مالکیت یا حمایت را ثابت نمی‌کند",
             "importance": "high" if figures or category in ("security", "regulatory", "listing") else "normal",
         })
-    alerts.sort(key=lambda x: (x["importance"] == "high", x["published_at"] or ""), reverse=True)
+    alerts, market_confirmation_summary = await _radar_attach_market_confirmation(alerts)
+    alerts.sort(key=lambda x: (x["news_plus_money_alert"], x["importance"] == "high", x["published_at"] or ""), reverse=True)
     response = {
         "exchange": "multi_source_public_rss",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1178,6 +1296,7 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
         "raw_headlines_seen": len(raw_items),
         "alerts_found": len(alerts),
         "alerts": alerts[:limit],
+        "market_confirmation_summary": market_confirmation_summary,
         "coverage": "دارایی‌های شناخته‌شده و نمادهای بلندتر فهرست‌شده در LBank؛ تطبیق نمادهای کوتاه و مبهم عمداً محدود شده است",
         "social_monitoring": {
             "enabled": False,
@@ -1190,10 +1309,10 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
         },
         "alert_policy": {
             "news_alert": "خبر مهم می‌تواند پیش از حرکت قیمت نمایش داده شود",
-            "news_plus_money_alert": "تا زمان اتصال تأیید حجم، معاملات بزرگ و ساختار نمودار صادر نمی‌شود",
+            "news_plus_money_alert": "فقط با هم‌جهتی حرکت قیمت ۱۵ دقیقه‌ای، حجم غیرعادی و جریان معاملات بزرگِ نمونه‌شده نمایش داده می‌شود؛ این هشدار به‌تنهایی دستور معامله نیست",
             "headline_alone_never_creates_trade_signal": True,
         },
-        "note": "این رادار خبرهای RSS را خودکار بین نمادها تطبیق می‌دهد. احساس خبر با کلیدواژه تخمین زده می‌شود و به‌معنای تأیید صحت یا اثر قطعی بر قیمت نیست. برای هشدار خبر+جریان پول باید داده قیمت، حجم و معاملات بزرگ هم‌زمان تأیید شوند.",
+        "note": "رادار RSS به‌صورت محدود قیمت و حجم کندل بسته‌شده ۱۵ دقیقه‌ای و معاملات بزرگ عمومی LBank را برای حداکثر ۶ دارایی یکتا بررسی می‌کند. نمونه معاملات کل جریان بازار نیست؛ تأیید بازار تضمین اثر خبر یا سیگنال ورود نیست و خبر به‌تنهایی معامله ایجاد نمی‌کند.",
     }
     RADAR_CACHE[cache_key] = (now, response)
     return response
