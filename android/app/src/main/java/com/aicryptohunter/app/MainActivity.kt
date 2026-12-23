@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -116,8 +118,8 @@ private fun arrayAt(root: JSONObject, vararg paths: String): JSONArray? {
 private fun dataList(root: JSONObject): JSONArray = arrayAt(root, "data.list", "data", "list")
     ?: throw IllegalStateException("پاسخ LBank فهرست داده ندارد: ${root.toString().take(180)}")
 
-private fun loadCandles(symbol: String, interval: String): List<Candle> {
-    val req = JSONObject().put("category", "linear").put("symbol", symbol).put("interval", interval).put("limit", 120)
+private fun loadCandles(symbol: String, interval: String, category: String = "linear"): List<Candle> {
+    val req = JSONObject().put("category", category).put("symbol", symbol).put("interval", interval).put("limit", 120)
     val rows = dataList(lbankPost("/api/v3/market/kline", req))
     val out = ArrayList<Candle>()
     for (i in 0 until rows.length()) {
@@ -476,7 +478,7 @@ private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, Lis
     val completeness = when { w.first != null && n.first != null -> "هر سه منبع بررسی شد"; w.first == null && n.first == null -> "فقط تکنیکال؛ داده نهنگ و خبر موجود نیست"; w.first == null -> "تکنیکال و خبر؛ داده نهنگ موجود نیست"; else -> "تکنیکال و نهنگ؛ خبر مرتبط موجود نیست" }
     return tech.copy(score = finalScore, whale = w.first, news = n.first, reasons = reasons, completeness = completeness)
 }
-private fun scanAll(): ScanReport {
+private fun scanAll(category: String = "linear"): ScanReport {
     val errors = ArrayList<String>()
     var whaleEvents: List<WhaleEvent> = emptyList(); var articles: List<Article> = emptyList()
     var whaleStatus = "در حال دریافت"; var newsStatus = "در حال دریافت"
@@ -488,7 +490,7 @@ private fun scanAll(): ScanReport {
     val tickers = dataList(
     lbankPost(
         "/api/v3/market/tickers-full",
-        JSONObject().put("category", "linear")
+        JSONObject().put("category", category)
     )
 )
 
@@ -510,7 +512,7 @@ val candidates = (0 until tickers.length())
     candidates.forEach { ticker ->
         val symbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
         try {
-            val c15 = loadCandles(symbol, "15m"); val c1h = loadCandles(symbol, "1h")
+            val c15 = loadCandles(symbol, "15m", category); val c1h = loadCandles(symbol, "1h", category)
             val tech = technicalSignal(symbol, c15, c1h)
             if (tech != null) {
                 technicalOk++
@@ -522,7 +524,8 @@ results.add(combined.copy(qualified = qualified, decisionReason = decision))
             }
         } catch (e: Exception) { errors.add("$symbol: ${e.message ?: "خطای تحلیل"}") }
     }
-    val techStatus = "${candidates.size} بازار بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
+    val marketLabel = if (category == "spot") "اسپات" else "فیوچرز"
+    val techStatus = "$marketLabel: ${candidates.size} بازار بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
     val qualifiedCount = results.count { it.qualified }
 val preliminaryCount = results.size - qualifiedCount
 val status = "اسکن تمام شد؛ $qualifiedCount سیگنال واجد شرایط اولیه و $preliminaryCount فرصت زیر حد نصاب"
@@ -530,67 +533,94 @@ val status = "اسکن تمام شد؛ $qualifiedCount سیگنال واجد ش�
 }
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
 
+private fun marketLines(category: String): List<String> {
+    val rows = dataList(lbankPost("/api/v3/market/tickers-full", JSONObject().put("category", category)))
+    return (0 until rows.length()).mapNotNull { i ->
+        val x = rows.optJSONObject(i) ?: return@mapNotNull null
+        val s = x.optString("s").ifBlank { x.optString("symbol") }
+        if (s.isBlank()) null else s + " | " + fmt(number(x,"c","last","lastPrice","price","close")) + " | گردش " + usd(number(x,"u","turnover24","turnover","vol"))
+    }.take(35)
+}
+private fun dexLines(): List<String> {
+    val arr = JSONArray(http("GET","https://api.dexscreener.com/token-profiles/latest/v1"))
+    return (0 until arr.length()).mapNotNull { i ->
+        val x = arr.optJSONObject(i) ?: return@mapNotNull null
+        val address = x.optString("tokenAddress")
+        if (address.isBlank()) null else x.optString("symbol").ifBlank { address.take(12) } + " • " + x.optString("chainId") + "\n" + address + "\n" + x.optString("url") + "\nپروفایل تازه؛ امنیت یا خرید نهنگ را ثابت نمی‌کند."
+    }.take(40)
+}
+private val trackedPeople = listOf("elon musk","vitalik","cz","changpeng zhao","donald trump","jerome powell","michael saylor","arthur hayes","justin sun","cathie wood")
+
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } }
-    }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } } }
 }
 
 @Composable
 private fun HunterScreen() {
-    var status by remember { mutableStateOf("برای شروع، دکمه اسکن را بزن.") }
-    var report by remember { mutableStateOf<ScanReport?>(null) }
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","خریدهای بزرگ","LBank","DEX")
+    var tab by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("برای دریافت اطلاعات، تازه‌سازی را بزن.") }
+    var lines by remember { mutableStateOf<List<String>>(emptyList()) }
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("AI Crypto Hunter", style = MaterialTheme.typography.headlineMedium)
-        Text("LBank Futures • 15m / 1h • Technical + Whale + News")
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = {
-            scope.launch {
-                busy = true; status = "در حال دریافت بازار، اخبار و رویدادهای نهنگ‌ها..."; report = null
-                try {
-                    val r = withContext(Dispatchers.IO) { scanAll() }
-                    report = r; status = r.status
-                } catch (e: Exception) { status = "خطای اسکن: ${e.message ?: "نامشخص"}" }
-                busy = false
-            }
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "در حال اسکن..." else "شروع اسکن کامل") }
-        Spacer(Modifier.height(10.dp))
-        Text(status, style = MaterialTheme.typography.titleMedium)
-        report?.let { r ->
-            Spacer(Modifier.height(8.dp))
-            Text("تکنیکال: ${r.technicalStatus}")
-            Text("نهنگ‌ها: ${r.whaleStatus}")
-            Text("اخبار: ${r.newsStatus}")
-            if (r.errors.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp)); Text("گزارش خطاها:", color = MaterialTheme.colorScheme.error)
-                r.errors.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-            }
-            if (r.signals.isEmpty()) Text("هیچ فرصت تکنیکالی در نمادهای بررسی‌شده پیدا نشد. این به معنی نبود فرصت در کل بازار نیست؛ فقط ۳۰ نماد پرگردش‌تر بررسی می‌شوند.")
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-            items(report?.signals ?: emptyList()) { s ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("${s.symbol} | ${s.side}", style = MaterialTheme.typography.titleLarge)
-                        Text(if (s.qualified) "سیگنال واجد شرایط اولیه" else "فرصت اولیه؛ هنوز تأیید نشده")
-Text(s.decisionReason, style = MaterialTheme.typography.bodySmall)
-                        Text("امتیاز ترکیبی: ${s.score}/100 | تکنیکال: ${s.technical}/100")
-                        Text("نهنگ: ${s.whale?.toString() ?: "داده مرتبط نیست"} | خبر: ${s.news?.toString() ?: "خبر مرتبط نیست"}")
-                        Text("ورود تحلیلی: ${fmt(s.entry)}")
-                        Text("حد ضرر: ${fmt(s.stop)}")
-                        Text("هدف ۱: ${fmt(s.target1)} | هدف ۲: ${fmt(s.target2)}")
-                        Text("RSI: ${"%.1f".format(Locale.US, s.rsi)} | نسبت حجم: ${"%.2f".format(Locale.US, s.volumeRatio)}x")
-                        Text(s.completeness, color = MaterialTheme.colorScheme.secondary)
-                        s.reasons.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+    fun refresh() {
+        if (busy) return
+        scope.launch {
+            busy = true; status = "در حال دریافت داده از منابع عمومی..."
+            try {
+                lines = withContext(Dispatchers.IO) {
+                    when(tab) {
+                        0,1 -> {
+                            val r = scanAll(if(tab==0) "linear" else "spot")
+                            listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
+                                r.signals.map { s -> s.symbol+" • "+s.side+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.reasons.joinToString("؛ ") }
+                        }
+                        2 -> {
+                            val n=fetchNews(); val people=n.filter { a -> trackedPeople.any { a.text.contains(it) } }
+                            listOf("اخبار افراد شاخص: "+people.size,"کل اخبار: "+n.size) + people.map { "⭐ "+it.title+"\n"+it.description.take(220)+"\n"+it.source+" • "+it.published+"\n"+it.url } + n.map { it.title+"\n"+it.description.take(160)+"\n"+it.source+" • "+it.published+"\n"+it.url }
+                        }
+                        3 -> { val w=fetchWhales(); listOf("رویدادها: "+w.size,"داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند؛ ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+it.type+" • "+usd(it.usd)+"\n"+it.title+"\n"+it.details.take(250) } }
+                        4 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
+                        else -> dexLines()
                     }
                 }
-            }
+                status = "به‌روزرسانی شد • "+lines.size+" مورد"
+            } catch(e:Exception) { status="خطا: "+(e.message ?: "نامشخص"); lines=listOf(status) }
+            busy=false
         }
-        Spacer(Modifier.height(6.dp))
-        Text("منابع: LBank، Free Crypto News، Blockmetric. امتیاز خبر بر پایه کلیدواژه و رویداد نهنگ بر پایه نوع رویداد است؛ تحلیل قطعی یا توصیه مالی نیست. انتقال توکن به‌تنهایی خرید محسوب نمی‌شود. کارمزد، فاندینگ، لغزش قیمت و نقدشوندگی لحظه‌ای در محاسبه ورود لحاظ نشده‌اند. سفارش خودکار ارسال نمی‌شود.", style = MaterialTheme.typography.bodySmall)
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
+            Text("رادار چندبازاره • تحلیل و پایش، بدون سفارش خودکار",style=MaterialTheme.typography.bodySmall)
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=emptyList();status="برای بارگذاری این بخش، تازه‌سازی را بزن."},label={Text(t)}) }
+        }
+        Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text(status,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick={refresh()},enabled=!busy){Text(if(busy) "دریافت..." else "تازه‌سازی")}
+        }
+        if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(lines.isEmpty()) item {
+                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
+                    Text(tabs[tab],style=MaterialTheme.typography.titleLarge)
+                    Text(when(tab){
+                        0 -> "اسکن قراردادهای دائمی LBank در ۱۵ دقیقه و ۱ ساعت، همراه با حجم، RSI، خبر و جریان بزرگ."
+                        1 -> "اسکن مستقل بازار اسپات LBank با تحلیل و سطوح اختصاصی."
+                        2 -> "اخبار عمومی و جداسازی خبرهایی که نام افراد اثرگذار بازار در آن‌ها آمده است."
+                        3 -> "رویدادهای بزرگ خرید/فروش و جابه‌جایی؛ نه ادعای شناسایی قطعی کیف‌پول نهنگ."
+                        4 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
+                        else -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
+                    })
+                    Spacer(Modifier.height(8.dp)); Text("برای دریافت داده واقعی این بخش، تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
+                } }
+            }
+            items(lines) { line -> Card(Modifier.fillMaxWidth()){Text(line,Modifier.padding(12.dp),style=MaterialTheme.typography.bodyMedium)} }
+        }
+        NavigationBar {
+            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=emptyList();status="برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇")[i])},label={Text(t,maxLines=1)}) }
+        }
     }
 }
