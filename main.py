@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "rss-news-context-engine-2026-12-24-0300"
+BUILD_MARKER = "news-aware-spot-futures-signals-2026-12-24-0400"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -362,6 +362,7 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
             results = await asyncio.gather(*(scan(x) for x in selected))
 
         found = [x["signal"] for x in results if x["signal"]]
+        found = await attach_news_context(found)
         candle_success = sum(1 for x in results if x["candles_ok"])
         fetch_failures = [x for x in results if x["error"]]
         failure_samples = [{"symbol": x["symbol"], "type": x["error"], "message": x["error_message"]} for x in fetch_failures[:5]]
@@ -464,6 +465,7 @@ async def spot_signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                                 "error": type(err).__name__}
             results = await asyncio.gather(*(scan(item) for item in selected))
         found = [x["signal"] for x in results if x["signal"]]
+        found = await attach_news_context(found)
         reasons = {}
         for item in results:
             reason = item.get("rejection_reason")
@@ -910,6 +912,46 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
     NEWS_CACHE[cache_key] = (now, response)
     return response
 
+
+
+async def attach_news_context(signals):
+    """Add bounded RSS context to technically qualified signals; news never creates a signal."""
+    if not signals:
+        return signals
+    semaphore = asyncio.Semaphore(2)
+
+    async def enrich(signal):
+        symbol = str(signal.get("symbol", "")).split("/")[0].split(":")[0].upper()
+        async with semaphore:
+            try:
+                news = await crypto_news(symbol=symbol, hours=72, limit=5)
+                entries = news.get("news", [])
+                impact = sum(int(num(item.get("news_context_score"))) for item in entries[:3])
+                impact = max(-8, min(8, impact))
+                signal["technical_score"] = int(signal.get("score", 0))
+                signal["news_context_score"] = impact
+                signal["combined_score"] = max(0, min(100, signal["technical_score"] + impact))
+                signal["news_headlines"] = [
+                    {"title": item.get("title"), "source": item.get("source"),
+                     "published_at": item.get("published_at"), "url": item.get("url"),
+                     "sentiment_hint": item.get("sentiment_hint")}
+                    for item in entries[:3]
+                ]
+                signal["news_sources_succeeded"] = news.get("sources_succeeded", 0)
+                signal["news_status"] = "matched_headlines" if entries else "no_matching_headlines"
+            except Exception as err:
+                signal["technical_score"] = int(signal.get("score", 0))
+                signal["news_context_score"] = 0
+                signal["combined_score"] = signal["technical_score"]
+                signal["news_headlines"] = []
+                signal["news_status"] = "temporarily_unavailable"
+                signal["news_error"] = type(err).__name__
+        signal["score"] = signal["combined_score"]
+        return signal
+
+    # Limit RSS work to the strongest technically qualified candidates.
+    enriched = await asyncio.gather(*(enrich(item) for item in signals[:10]))
+    return list(enriched) + signals[10:]
 
 
 @app.on_event("shutdown")
