@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "strict-news-ticker-matching-2026-12-24-0600"
+BUILD_MARKER = "rss-boilerplate-and-ticker-regex-fix-2026-12-24-0630"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -868,7 +868,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
     cutoff = datetime.now(timezone.utc).timestamp() - hours * 3600
     matched, seen = [], set()
     for item in raw_items:
-        searchable = item["title"] + " " + item["summary"]
+        searchable = _news_item_search_text(item)
         if not any(pattern.search(searchable) for pattern in patterns):
             continue
         published = item["published_at"]
@@ -1001,9 +1001,22 @@ RADAR_FIGURES = {
     "Vitalik Buterin": ["vitalik buterin", "@vitalikbuterin"],
 }
 
+def _news_item_search_text(item):
+    """Remove publisher boilerplate that can create false asset matches."""
+    title = str(item.get("title") or "")
+    summary = str(item.get("summary") or "")
+    source = str(item.get("source") or "")
+    if source and summary.lower().startswith(source.lower()):
+        summary = summary[len(source):].lstrip(" :-–—|")
+    # Some feeds repeat the headline after the publisher name.
+    if title and summary.lower().startswith(title.lower()):
+        summary = summary[len(title):].lstrip(" :-–—|")
+    return (title + " " + summary).strip()
+
+
 def _radar_patterns():
-    # Curated asset names may match naturally in prose; raw exchange tickers must
-    # have an explicit ticker marker/pair format to avoid matching ordinary words.
+    # Curated names match in natural prose; raw exchange tickers require an
+    # explicit marker/pair notation to avoid matching ordinary words.
     patterns = {}
     for symbol, aliases in RADAR_ASSET_NAMES.items():
         if symbol in RADAR_EXCLUDED_TICKERS:
@@ -1020,8 +1033,8 @@ def _radar_patterns():
         if compiled:
             patterns[symbol] = compiled
 
-    # Dynamic LBank tickers are accepted only in explicit market notation:
-    # $TICKER, TICKER/USDT, TICKER-USDT, or TICKERUSDT.
+    # Dynamic LBank tickers are accepted only as $TICKER, TICKER/USDT,
+    # TICKER-USDT, or TICKERUSDT.
     try:
         ex = exchange
         if ex and ex.markets:
@@ -1102,7 +1115,7 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
                     continue
             except ValueError:
                 pass
-        searchable = item["title"] + " " + item["summary"]
+        searchable = _news_item_search_text(item)
         assets = []
         for symbol, compiled in patterns.items():
             if any(pattern.search(searchable) for pattern in compiled):
