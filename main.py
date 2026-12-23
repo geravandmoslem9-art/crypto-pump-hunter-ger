@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import time
 from datetime import datetime, timezone
@@ -83,6 +84,46 @@ def atr(candles, period=14):
         trs.append(max(high-low, abs(high-prev_close), abs(low-prev_close)))
     return sum(trs[-period:]) / period
 
+
+
+async def fetch_linear_ohlcv(ex, market, timeframe, limit=100):
+    """Fetch LBank USDT-linear perpetual candles from the official v3 endpoint."""
+    symbol = f"{market['base']}{market['quote']}".upper()
+    payload = {
+        "category": "linear",
+        "symbol": symbol,
+        "interval": timeframe,
+        "limit": min(int(limit), 1000),
+        "type": "market",
+    }
+    url = "https://openapi.lbank.com/api/v3/market/kline"
+    headers = {
+        "Content-Type": "application/json",
+        "ex-timestamp": str(time.time_ns()),
+    }
+    response = await ex.fetch(url, "POST", headers, json.dumps(payload))
+    if not isinstance(response, dict) or response.get("code") != 200:
+        raise RuntimeError(f"LBank kline API error for {symbol}: {str(response)[:180]}")
+    data = response.get("data") or {}
+    rows = data.get("list", []) if isinstance(data, dict) else data
+    candles = []
+    for row in rows:
+        try:
+            if isinstance(row, dict):
+                candles.append([
+                    int(float(row["timestamp"])),
+                    float(row["open"]),
+                    float(row["high"]),
+                    float(row["low"]),
+                    float(row["close"]),
+                    float(row.get("qty", row.get("amount", 0)) or 0),
+                ])
+            else:
+                candles.append([int(float(row[0])), *[float(v) for v in row[1:6]]])
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+    candles.sort(key=lambda x: x[0])
+    return candles
 
 def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt):
     # Each candle: [timestamp, open, high, low, close, volume]
@@ -253,10 +294,11 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
             turnover, symbol, ticker = item
             async with sem:
                 try:
+                    market = ex.market(symbol)
                     c15, c1h, c4h = await asyncio.gather(
-                        ex.fetch_ohlcv(symbol, "15m", limit=100),
-                        ex.fetch_ohlcv(symbol, "1h", limit=100),
-                        ex.fetch_ohlcv(symbol, "4h", limit=100),
+                        fetch_linear_ohlcv(ex, market, "15m", limit=100),
+                        fetch_linear_ohlcv(ex, market, "1h", limit=100),
+                        fetch_linear_ohlcv(ex, market, "4h", limit=100),
                     )
                     candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
                     signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
