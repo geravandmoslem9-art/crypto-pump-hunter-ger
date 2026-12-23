@@ -163,8 +163,8 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 
 private fun fetchNews(): List<Article> {
-    // Request Persian output from the multilingual news service.
-    val root = getJson("$NEWS/api/news?lang=fa&limit=30")
+    // The provider does not support Persian; request English to avoid VALIDATION_FAILED.
+    val root = getJson("$NEWS/api/news?lang=en&limit=30")
     val rows = arrayAt(root, "articles", "data.articles", "data", "results")
         ?: throw IllegalStateException("ساختار پاسخ اخبار قابل‌شناسایی نیست")
     val articles = ArrayList<Article>()
@@ -185,7 +185,7 @@ private fun fetchNews(): List<Article> {
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
         articles.add(Article(title, description, url, source, published))
     }
-    if (articles.isEmpty()) throw IllegalStateException("خبر فارسی از منبع دریافت شد اما فهرست آن خالی است")
+    if (articles.isEmpty()) throw IllegalStateException("منبع خبری پاسخ داد اما خبر قابل‌نمایشی برنگرداند")
     return articles.take(30)
 }
 
