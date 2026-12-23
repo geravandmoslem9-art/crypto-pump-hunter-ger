@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - LBank"
+BUILD_MARKER = "deploy-check-2026-12-23-2232"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -196,6 +197,7 @@ async def root():
     return {
         "service": APP_NAME,
         "status": "online",
+        "build_marker": BUILD_MARKER,
         "message": "AI Crypto Hunter backend is running.",
         "endpoints": {
             "health": "/api/health",
@@ -208,7 +210,7 @@ async def root():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "service": APP_NAME, "time": datetime.now(timezone.utc).isoformat()}
+    return {"ok": True, "service": APP_NAME, "build_marker": BUILD_MARKER, "time": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/config")
