@@ -1,4 +1,5 @@
 import asyncio
+import aiohttp
 import json
 import os
 import time
@@ -10,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - LBank"
-BUILD_MARKER = "lbank-candle-fix-2026-12-23-1918"
+BUILD_MARKER = "lbank-aiohttp-candles-2026-12-23-2252"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -86,8 +87,8 @@ def atr(candles, period=14):
 
 
 
-async def fetch_linear_ohlcv(ex, market, timeframe, limit=100):
-    """Fetch LBank USDT-linear perpetual candles from the official v3 endpoint."""
+async def fetch_linear_ohlcv(session, market, timeframe, limit=100):
+    """Fetch LBank linear futures candles directly, bypassing CCXT response parsing."""
     symbol = f"{market['base']}{market['quote']}".upper()
     payload = {
         "category": "linear",
@@ -101,10 +102,17 @@ async def fetch_linear_ohlcv(ex, market, timeframe, limit=100):
         "Content-Type": "application/json",
         "ex-timestamp": str(time.time_ns()),
     }
-    response = await ex.fetch(url, "POST", headers, json.dumps(payload))
-    if not isinstance(response, dict) or str(response.get("code")) != "200":
-        raise RuntimeError(f"LBank kline API error for {symbol}: {str(response)[:180]}")
-    data = response.get("data") or {}
+    async with session.post(url, json=payload, headers=headers) as response:
+        raw = await response.text()
+        if response.status != 200:
+            raise RuntimeError(f"LBank HTTP {response.status} for {symbol}: {raw[:300]}")
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise RuntimeError(f"LBank returned non-JSON for {symbol}: {raw[:200]}") from err
+    if not isinstance(body, dict) or str(body.get("code")) != "200":
+        raise RuntimeError(f"LBank API error for {symbol}: {raw[:300]}")
+    data = body.get("data") or {}
     rows = data.get("list", []) if isinstance(data, dict) else data
     candles = []
     for row in rows:
@@ -123,6 +131,8 @@ async def fetch_linear_ohlcv(ex, market, timeframe, limit=100):
         except (KeyError, TypeError, ValueError, IndexError):
             continue
     candles.sort(key=lambda x: x[0])
+    if not candles:
+        raise RuntimeError(f"LBank returned zero valid candles for {symbol} {timeframe}: {raw[:200]}")
     return candles
 
 def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt):
@@ -288,25 +298,28 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                 ranked.append((turnover, symbol, t))
         ranked.sort(reverse=True)
         selected = ranked[:max(5, min(SCAN_LIMIT, 100))]
-        sem = asyncio.Semaphore(5)
+        sem = asyncio.Semaphore(3)
+        http_timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=http_timeout) as candle_session:
 
-        async def scan(item):
-            turnover, symbol, ticker = item
-            async with sem:
-                try:
-                    market = ex.market(symbol)
-                    c15, c1h, c4h = await asyncio.gather(
-                        fetch_linear_ohlcv(ex, market, "15m", limit=100),
-                        fetch_linear_ohlcv(ex, market, "1h", limit=100),
-                        fetch_linear_ohlcv(ex, market, "4h", limit=100),
-                    )
-                    candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
-                    signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
-                    return {"signal": signal, "candles_ok": candle_ok, "error": None}
-                except Exception as err:
-                    return {"signal": None, "candles_ok": False, "error": type(err).__name__, "error_message": str(err)[:180], "symbol": symbol}
+                async def scan(item):
+                turnover, symbol, ticker = item
+                async with sem:
+                    try:
+                        market = ex.market(symbol)
+                        c15, c1h, c4h = await asyncio.gather(
+                            fetch_linear_ohlcv(candle_session, market, "15m", limit=100),
+                            fetch_linear_ohlcv(candle_session, market, "1h", limit=100),
+                            fetch_linear_ohlcv(candle_session, market, "4h", limit=100),
+                        )
+                        candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
+                        signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
+                        return {"signal": signal, "candles_ok": candle_ok, "error": None}
+                    except Exception as err:
+                        return {"signal": None, "candles_ok": False, "error": type(err).__name__, "error_message": str(err)[:180], "symbol": symbol}
 
-        results = await asyncio.gather(*(scan(x) for x in selected))
+            results = await asyncio.gather(*(scan(x) for x in selected))
+
         found = [x["signal"] for x in results if x["signal"]]
         candle_success = sum(1 for x in results if x["candles_ok"])
         fetch_failures = [x for x in results if x["error"]]
