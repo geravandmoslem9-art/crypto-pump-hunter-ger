@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - LBank"
-BUILD_MARKER = "deploy-check-2026-12-23-2232"
+BUILD_MARKER = "lbank-candle-fix-2026-12-23-1918"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -102,7 +102,7 @@ async def fetch_linear_ohlcv(ex, market, timeframe, limit=100):
         "ex-timestamp": str(time.time_ns()),
     }
     response = await ex.fetch(url, "POST", headers, json.dumps(payload))
-    if not isinstance(response, dict) or response.get("code") != 200:
+    if not isinstance(response, dict) or str(response.get("code")) != "200":
         raise RuntimeError(f"LBank kline API error for {symbol}: {str(response)[:180]}")
     data = response.get("data") or {}
     rows = data.get("list", []) if isinstance(data, dict) else data
