@@ -38,7 +38,7 @@ private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://cryptocurrency.cv"
 private const val WHALES = "https://api.blockmetric.io"
 private const val MIN_TURNOVER_USDT = 100000.0
-private const val MAX_CANDIDATES = 30
+private const val MAX_CANDIDATES = 12
 private const val MIN_SIGNAL_SCORE = 68
 
 private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
@@ -65,8 +65,8 @@ private fun http(method: String, url: String, body: JSONObject? = null, headers:
     val conn = (URL(url).openConnection() as HttpURLConnection)
     try {
         conn.requestMethod = method
-        conn.connectTimeout = 15000
-        conn.readTimeout = 20000
+        conn.connectTimeout = 8000
+        conn.readTimeout = 10000
         conn.setRequestProperty("Accept", "application/json")
         headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         if (body != null) {
@@ -364,13 +364,13 @@ private fun usd(v: Double): String = if (v >= 1_000_000) "$" + "%.2fM".format(Lo
 
  
     
-private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>): Signal? {
-    if (c15.size < 60 || c1h.size < 60) {
+private fun technicalSignal(symbol: String, mainCandles: List<Candle>, confirmCandles: List<Candle>, timeframe: String): Signal? {
+    if (mainCandles.size < 60 || confirmCandles.size < 60) {
         throw IllegalStateException("کندل کافی برای $symbol دریافت نشد")
     }
 
-    val closes = c15.map { it.close }
-    val hCloses = c1h.map { it.close }
+    val closes = mainCandles.map { it.close }
+    val hCloses = confirmCandles.map { it.close }
 
     val price = closes.last()
     val e20 = ema(closes, 20)
@@ -379,10 +379,10 @@ private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>
     val he50 = ema(hCloses, 50)
 
     val strength = rsi(closes)
-    val avgVol = c15.dropLast(1).takeLast(20).map { it.volume }.average()
-    val vr = if (avgVol > 0) c15.last().volume / avgVol else 0.0
+    val avgVol = mainCandles.dropLast(1).takeLast(20).map { it.volume }.average()
+    val vr = if (avgVol > 0) mainCandles.last().volume / avgVol else 0.0
 
-    val recent = c15.dropLast(1).takeLast(20)
+    val recent = mainCandles.dropLast(1).takeLast(20)
     val breakoutUp = price > recent.maxOf { it.high }
     val breakoutDown = price < recent.minOf { it.low }
 
@@ -390,7 +390,7 @@ private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>
     val down = price < e20 && e20 < e50 && he20 < he50
 
     val bullishVolumeSurge = vr >= 1.8 &&
-        c15.last().close > c15.last().open &&
+        mainCandles.last().close > mainCandles.last().open &&
         price > e20 &&
         strength in 50.0..75.0
 
@@ -419,7 +419,7 @@ private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>
 
     if (price > 0 && abs(e20 - e50) / price > 0.002) score += 10
 
-    val range = atr(c15).coerceAtLeast(price * 0.003)
+    val range = atr(mainCandles).coerceAtLeast(price * 0.003)
 
     val stop = if (side == "LONG") {
         price - 1.5 * range
@@ -440,7 +440,7 @@ private fun technicalSignal(symbol: String, c15: List<Candle>, c1h: List<Candle>
     }
 
     val why = listOf(
-        "روند EMA در ۱۵دقیقه و ۱ساعت",
+        "روند EMA در تایم‌فریم انتخابی با تأیید تایم‌فریم بالاتر",
         "RSI ${"%.1f".format(Locale.US, strength)}",
         "حجم ${"%.2f".format(Locale.US, vr)} برابر میانگین"
     ) +
@@ -483,7 +483,7 @@ private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, Lis
     val completeness = when { w.first != null && n.first != null -> "هر سه منبع بررسی شد"; w.first == null && n.first == null -> "فقط تکنیکال؛ داده نهنگ و خبر موجود نیست"; w.first == null -> "تکنیکال و خبر؛ داده نهنگ موجود نیست"; else -> "تکنیکال و نهنگ؛ خبر مرتبط موجود نیست" }
     return tech.copy(score = finalScore, whale = w.first, news = n.first, reasons = reasons, completeness = completeness)
 }
-private fun scanAll(category: String = "linear"): ScanReport {
+private fun scanAll(category: String = "linear", timeframe: String = "15m"): ScanReport {
     val errors = ArrayList<String>()
     var whaleEvents: List<WhaleEvent> = emptyList(); var articles: List<Article> = emptyList()
     var whaleStatus = "در حال دریافت"; var newsStatus = "در حال دریافت"
@@ -517,8 +517,10 @@ val candidates = (0 until tickers.length())
     candidates.forEach { ticker ->
         val symbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
         try {
-            val c15 = loadCandles(symbol, "15m", category); val c1h = loadCandles(symbol, "1h", category)
-            val tech = technicalSignal(symbol, c15, c1h)
+            val confirmTimeframe = when (timeframe) { "15m" -> "1h"; "1h" -> "4h"; else -> "1d" }
+            val mainCandles = loadCandles(symbol, timeframe, category)
+            val confirmCandles = loadCandles(symbol, confirmTimeframe, category)
+            val tech = technicalSignal(symbol, mainCandles, confirmCandles, timeframe)
             if (tech != null) {
                 technicalOk++
                 val asset = baseAsset(symbol)
@@ -590,6 +592,7 @@ private fun HunterScreen() {
     val tabs = listOf("فیوچرز","اسپات","اخبار افراد","خریدهای بزرگ","LBank","DEX")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var timeframe by remember { mutableStateOf("15m") }
     var query by remember { mutableStateOf("") }
     var autoRefresh by remember { mutableStateOf(false) }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
@@ -606,7 +609,7 @@ private fun HunterScreen() {
                 lines = withContext(Dispatchers.IO) {
                     when(tab) {
                         0,1 -> {
-                            val r = scanAll(if(tab==0) "linear" else "spot")
+                            val r = scanAll(if(tab==0) "linear" else "spot", timeframe)
                             listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
                                 r.signals.map { s -> s.symbol+" • "+s.side+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.reasons.joinToString("؛ ") }
                         }
