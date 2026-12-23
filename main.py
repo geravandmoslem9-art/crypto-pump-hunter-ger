@@ -2,7 +2,11 @@ import asyncio
 import aiohttp
 import json
 import os
+import re
 import time
+import html
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "asset-review-confidence-filter-2026-12-24-0200"
+BUILD_MARKER = "rss-news-context-engine-2026-12-24-0300"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -304,6 +308,7 @@ async def config():
         "exchange": "LBank",
         "market_types": ["spot", "USDT-margined perpetual swaps"],
         "timeframes": ["15m", "1h", "4h"],
+        "news": {"enabled": True, "sources": ["CoinDesk", "Cointelegraph"], "refresh_cache_seconds": 300, "sentiment_is_heuristic": True},
         "default_capital_usdt": 500,
         "default_risk_usdt": RISK_USDT_DEFAULT,
         "scan_limit": SCAN_LIMIT,
@@ -696,6 +701,215 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
         }
     except Exception as err:
         raise HTTPException(502, f"LBank multi-market whale scan unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+# Public RSS news context. Headlines are context only, never standalone trade signals.
+NEWS_FEEDS = [
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+]
+NEWS_CACHE = {}
+NEWS_CACHE_TTL = 300
+NEWS_ALIASES = {
+    "CRO": ["CRO", "Cronos", "Crypto.com"],
+    "BTC": ["BTC", "Bitcoin"],
+    "ETH": ["ETH", "Ethereum"],
+    "SOL": ["SOL", "Solana"],
+    "XRP": ["XRP", "Ripple"],
+    "ADA": ["ADA", "Cardano"],
+    "DOGE": ["DOGE", "Dogecoin"],
+    "BNB": ["BNB", "Binance Coin"],
+    "AVAX": ["AVAX", "Avalanche"],
+    "LINK": ["LINK", "Chainlink"],
+    "HYPE": ["HYPE", "Hyperliquid"],
+    "ZEC": ["ZEC", "Zcash"],
+}
+NEWS_POSITIVE_TERMS = (
+    "approval", "approved", "partnership", "合作", "launch", "launched", "listing",
+    "listed", "integration", "integrates", "upgrade", "upgraded", "adoption",
+    "inflow", "surge", "突破", "افزایش", "همکاری", "عرضه", "ارتقا", "پذیرش",
+)
+NEWS_NEGATIVE_TERMS = (
+    "hack", "hacked", "exploit", "lawsuit", "sued", "ban", "banned", "delist",
+    "delisted", "outage", "breach", "investigation", "fraud", "scam", "漏洞",
+    "هک", "تحریم", "ممنوعیت", "شکایت", "کلاهبرداری", "حمله",
+)
+
+
+def _xml_child_text(element, suffix):
+    for child in list(element):
+        if str(child.tag).lower().endswith(suffix.lower()):
+            value = child.text or child.attrib.get("href") or ""
+            return str(value).strip()
+    return ""
+
+
+def _clean_news_text(value):
+    value = html.unescape(str(value or ""))
+    value = re.sub(r"<[^>]*>", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _parse_news_time(value):
+    if not value:
+        return None
+    try:
+        dt = parsedate_to_datetime(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except Exception:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).isoformat()
+        except Exception:
+            return None
+
+
+def _news_category(text):
+    t = text.lower()
+    if any(x in t for x in ("listing", "listed on", "delisting", "delisted", "فهرست", "لیست")):
+        return "listing"
+    if any(x in t for x in ("partnership", "partnered", "collaboration", "همکاری", "مشارکت")):
+        return "partnership"
+    if any(x in t for x in ("upgrade", "hard fork", "mainnet", "testnet", "ارتقا", "شبکه اصلی")):
+        return "upgrade"
+    if any(x in t for x in ("sec ", "regulation", "regulator", "lawsuit", "court", "قانون", "دادگاه", "مقررات")):
+        return "regulatory"
+    if any(x in t for x in ("hack", "exploit", "breach", "stolen", "هک", "سرقت")):
+        return "security"
+    if any(x in t for x in ("fed ", "federal reserve", "inflation", "interest rate", "tariff", "نرخ بهره", "تورم")):
+        return "macro"
+    return "other"
+
+
+def _news_sentiment(text):
+    t = text.lower()
+    positive = sum(1 for word in NEWS_POSITIVE_TERMS if word in t)
+    negative = sum(1 for word in NEWS_NEGATIVE_TERMS if word in t)
+    if positive == 0 and negative == 0:
+        return "unclassified", 0, "low"
+    raw = positive - negative
+    score = max(-8, min(8, raw * 3))
+    label = "positive_hint" if raw > 0 else ("negative_hint" if raw < 0 else "mixed")
+    confidence = "medium" if positive + negative >= 2 else "low"
+    return label, score, confidence
+
+
+async def _fetch_news_feed(session, source, url):
+    async with session.get(url, headers={"User-Agent": "AI-Crypto-Hunter/1.0 RSS reader"}) as response:
+        raw = await response.text()
+        if response.status != 200:
+            raise RuntimeError(f"HTTP {response.status}")
+    root = ET.fromstring(raw)
+    elements = [node for node in root.iter() if str(node.tag).lower().endswith(("item", "entry"))]
+    items = []
+    for node in elements[:40]:
+        title = _clean_news_text(_xml_child_text(node, "title"))
+        description = _clean_news_text(_xml_child_text(node, "description") or _xml_child_text(node, "summary") or _xml_child_text(node, "encoded"))
+        link = _xml_child_text(node, "link")
+        if not link:
+            for child in list(node):
+                if str(child.tag).lower().endswith("link") and child.attrib.get("href"):
+                    link = child.attrib["href"]
+                    break
+        published = (_xml_child_text(node, "pubdate") or _xml_child_text(node, "published")
+                     or _xml_child_text(node, "updated") or _xml_child_text(node, "date"))
+        if title:
+            items.append({"title": title[:350], "summary": description[:900], "url": link,
+                          "published_at": _parse_news_time(published), "source": source})
+    return items
+
+
+@app.get("/api/news")
+async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
+    """Fetch recent public crypto headlines and score asset relevance as cautious context."""
+    symbol = symbol.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{2,15}", symbol):
+        raise HTTPException(400, "symbol must contain 2-15 letters or numbers")
+    if hours < 1 or hours > 168:
+        raise HTTPException(400, "hours must be between 1 and 168")
+    if limit < 1 or limit > 50:
+        raise HTTPException(400, "limit must be between 1 and 50")
+
+    cache_key = (symbol, hours, limit)
+    cached = NEWS_CACHE.get(cache_key)
+    now = time.time()
+    if cached and now - cached[0] < NEWS_CACHE_TTL:
+        result = dict(cached[1])
+        result["cache_hit"] = True
+        return result
+
+    aliases = NEWS_ALIASES.get(symbol, [symbol])
+    patterns = [re.compile(r"(?<![A-Z0-9])" + re.escape(term) + r"(?![A-Z0-9])", re.IGNORECASE)
+                if term.isascii() and term.isalnum() else re.compile(re.escape(term), re.IGNORECASE)
+                for term in aliases]
+    timeout = aiohttp.ClientTimeout(total=15, connect=6)
+    feed_errors, raw_items = [], []
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        results = await asyncio.gather(
+            *(_fetch_news_feed(session, source, url) for source, url in NEWS_FEEDS),
+            return_exceptions=True,
+        )
+    for (source, _), result in zip(NEWS_FEEDS, results):
+        if isinstance(result, Exception):
+            feed_errors.append({"source": source, "error": type(result).__name__, "message": str(result)[:140]})
+        else:
+            raw_items.extend(result)
+
+    cutoff = datetime.now(timezone.utc).timestamp() - hours * 3600
+    matched, seen = [], set()
+    for item in raw_items:
+        searchable = item["title"] + " " + item["summary"]
+        if not any(pattern.search(searchable) for pattern in patterns):
+            continue
+        published = item["published_at"]
+        if published:
+            try:
+                if datetime.fromisoformat(published).timestamp() < cutoff:
+                    continue
+            except ValueError:
+                pass
+        key = re.sub(r"\W+", "", item["title"].lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        category = _news_category(searchable)
+        sentiment, impact, confidence = _news_sentiment(searchable)
+        if category == "security" and sentiment == "unclassified":
+            sentiment, impact, confidence = "negative_hint", -5, "low"
+        matched.append({
+            **item,
+            "asset": symbol,
+            "category": category,
+            "sentiment_hint": sentiment,
+            "news_context_score": impact,
+            "classification_confidence": confidence,
+            "is_verified_fact": False,
+        })
+    matched.sort(key=lambda x: x["published_at"] or "", reverse=True)
+    response = {
+        "exchange": "multi_source_public_rss",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "symbol": symbol, "hours": hours,
+        "sources_configured": [name for name, _ in NEWS_FEEDS],
+        "sources_succeeded": len(NEWS_FEEDS) - len(feed_errors),
+        "source_errors": feed_errors,
+        "news_found": len(matched),
+        "news": matched[:limit],
+        "scoring_policy": {
+            "maximum_context_points": 8,
+            "headline_alone_never_creates_trade_signal": True,
+            "sentiment_method": "keyword heuristic; not AI fact verification",
+            "must_confirm_with": ["price and volume", "multi_timeframe technical structure", "liquidity and spread"],
+        },
+        "note": "این امتیاز فقط سرنخ خبریِ مبتنی بر کلیدواژه است؛ صحت خبر، اثر واقعی بر قیمت و مثبت یا منفی بودن قطعی را تضمین نمی‌کند. خبر به‌تنهایی سیگنال خرید یا فروش نمی‌سازد."
+    }
+    NEWS_CACHE[cache_key] = (now, response)
+    return response
+
 
 
 @app.on_event("shutdown")
