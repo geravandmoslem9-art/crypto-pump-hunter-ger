@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "cross-market-flow-hunter-v2-2026-12-24"
+BUILD_MARKER = "multi-timeframe-cross-market-opportunities-v1-2026-12-24"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -276,6 +276,17 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
         "volume_ratio": round(vol_ratio, 2),
         "turnover_24h_usdt": round(ticker_turnover, 2),
         "reasons": reasons,
+        "timeframe_analysis": {
+            "15m": "مومنتوم صعودی" if close15[-1] > close15[-2] else ("مومنتوم نزولی" if close15[-1] < close15[-2] else "خنثی"),
+            "1h": "روند صعودی" if e20_1h > e50_1h else "روند نزولی",
+            "4h": "روند صعودی" if e20_4h > e50_4h else "روند نزولی",
+            "alignment": "هم‌جهت" if (trend_long or trend_short) else "ناهم‌جهت یا بدون تأیید روند",
+        },
+        "risk_reward": {"target_1": "1:1", "target_2": "1:2"},
+        "invalidation_condition": (
+            "ابطال تحلیل با بسته‌شدن کندل ۱۵ دقیقه‌ای زیر حد ضرر" if direction == "LONG"
+            else "ابطال تحلیل با بسته‌شدن کندل ۱۵ دقیقه‌ای بالای حد ضرر"
+        ),
         "candle_time": int(candle[0]),
         "status": "تحلیلی؛ نیازمند تأیید و ورود دستی",
     }
@@ -293,6 +304,7 @@ async def root():
             "config": "/api/config",
             "signals": "/api/signals",
             "flow_scan": "/api/flow/scan",
+            "opportunities": "/api/opportunities",
             "api_docs": "/docs",
         },
     }
@@ -300,7 +312,7 @@ async def root():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "service": APP_NAME, "build_marker": BUILD_MARKER, "flow_scan": "/api/flow/scan", "time": datetime.now(timezone.utc).isoformat()}
+    return {"ok": True, "service": APP_NAME, "build_marker": BUILD_MARKER, "flow_scan": "/api/flow/scan", "opportunities": "/api/opportunities", "time": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/config")
@@ -314,6 +326,7 @@ async def config():
         "default_risk_usdt": RISK_USDT_DEFAULT,
         "scan_limit": SCAN_LIMIT,
         "flow_scan": "/api/flow/scan",
+        "opportunities": "/api/opportunities",
         "execution": "signals_only",
     }
 
@@ -485,6 +498,131 @@ async def spot_signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                 "note": "سیگنال تحلیلی بازار اسپات است؛ سفارش خودکار ثبت نمی‌شود و ورود نیازمند بررسی دستی است."}
     except Exception as err:
         raise HTTPException(502, f"LBank spot scan unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+@app.get("/api/opportunities")
+async def combined_opportunities(risk_usdt: float = RISK_USDT_DEFAULT,
+                                 markets: int = 10, limit: int = 20):
+    """Combine independent spot/futures multi-timeframe signals with sampled large-trade flow."""
+    if risk_usdt <= 0 or risk_usdt > 5:
+        raise HTTPException(400, "risk_usdt must be between 0 and 5 USDT")
+    if markets < 5 or markets > 30:
+        raise HTTPException(400, "markets must be between 5 and 30")
+    if limit < 1 or limit > 50:
+        raise HTTPException(400, "limit must be between 1 and 50")
+
+    # Existing scanners independently analyze 15m/1h/4h candles for each market.
+    # Run them concurrently, then enrich their technical results with public flow samples.
+    try:
+        futures_result, spot_result, flow_result = await asyncio.gather(
+            signals(risk_usdt=risk_usdt, limit=limit),
+            spot_signals(risk_usdt=risk_usdt, limit=limit),
+            flow_hunter_scan(markets=markets, min_notional_usdt=1000,
+                             trades_per_market=100, limit=100),
+            return_exceptions=True,
+        )
+        sources = {
+            "futures": futures_result,
+            "spot": spot_result,
+            "flow": flow_result,
+        }
+        source_errors = {
+            name: {"type": type(value).__name__, "message": str(value)[:180]}
+            for name, value in sources.items() if isinstance(value, Exception)
+        }
+        if isinstance(futures_result, Exception) and isinstance(spot_result, Exception):
+            raise HTTPException(502, "Both spot and futures technical scanners failed.")
+
+        flow_rows = {}
+        if not isinstance(flow_result, Exception):
+            for row in flow_result.get("ranked_candidates", []):
+                flow_rows[row.get("asset", "").upper()] = row
+
+        opportunities = []
+        for market_type, result in (("futures", futures_result), ("spot", spot_result)):
+            if isinstance(result, Exception):
+                continue
+            for signal in result.get("signals", []):
+                base = str(signal.get("symbol", "")).split("/")[0].split(":")[0].upper()
+                flow = flow_rows.get(base, {})
+                market_flow = flow.get("futures_flow" if market_type == "futures" else "spot_flow") or {}
+                flow_bias = market_flow.get("flow_bias", "not_available")
+                flow_aligned = (
+                    (signal.get("direction") == "LONG" and flow_bias == "buy_pressure_in_sample") or
+                    (signal.get("direction") == "SHORT" and flow_bias == "sell_pressure_in_sample")
+                )
+                flow_conflict = (
+                    (signal.get("direction") == "LONG" and flow_bias == "sell_pressure_in_sample") or
+                    (signal.get("direction") == "SHORT" and flow_bias == "buy_pressure_in_sample")
+                )
+                technical_score = int(signal.get("score", 0))
+                sampled_flow_score = int(flow.get("flow_score", 0)) if flow else None
+                combined_score = technical_score
+                if sampled_flow_score is not None:
+                    combined_score = round(technical_score * 0.75 + sampled_flow_score * 0.25)
+                    if flow_aligned:
+                        combined_score = min(100, combined_score + 5)
+                    elif flow_conflict:
+                        combined_score = max(0, combined_score - 10)
+                enriched = dict(signal)
+                enriched.update({
+                    "market_type": market_type,
+                    "technical_score": technical_score,
+                    "large_trade_flow": {
+                        "bias": flow_bias,
+                        "aligned_with_signal": flow_aligned,
+                        "conflicts_with_signal": flow_conflict,
+                        "sampled_flow_score": sampled_flow_score,
+                        "large_buy_volume_usdt": market_flow.get("large_buy_volume_usdt"),
+                        "large_sell_volume_usdt": market_flow.get("large_sell_volume_usdt"),
+                        "sample_confidence": market_flow.get("sample_confidence", "not_available"),
+                    },
+                    "combined_score": combined_score,
+                    "classification_fa": (
+                        "تأیید تکنیکال و جریان معاملات هم‌جهت" if flow_aligned else
+                        "تعارض جریان معاملات با جهت تحلیل؛ احتیاط" if flow_conflict else
+                        "تحلیل تکنیکال؛ جریان معاملات تأیید کافی ندارد"
+                    ),
+                    "execution": "watch_only_no_order",
+                })
+                opportunities.append(enriched)
+
+        opportunities.sort(key=lambda x: (
+            x["combined_score"], x["technical_score"], x["turnover_24h_usdt"]
+        ), reverse=True)
+        return {
+            "exchange": "LBank",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "engine": "multi_timeframe_cross_market_opportunities_v1",
+            "timeframes": ["15m", "1h", "4h"],
+            "markets": ["spot", "USDT-margined perpetual futures"],
+            "risk_usdt_assumption": risk_usdt,
+            "technical_scans": {
+                "futures_considered": futures_result.get("liquid_markets_considered", 0) if not isinstance(futures_result, Exception) else 0,
+                "spot_considered": spot_result.get("liquid_markets_considered", 0) if not isinstance(spot_result, Exception) else 0,
+                "futures_signals": futures_result.get("signals_found", 0) if not isinstance(futures_result, Exception) else 0,
+                "spot_signals": spot_result.get("signals_found", 0) if not isinstance(spot_result, Exception) else 0,
+            },
+            "flow_scan": {
+                "markets_scanned": flow_result.get("markets_scanned", 0) if not isinstance(flow_result, Exception) else 0,
+                "failures": flow_result.get("scan_failures", 0) if not isinstance(flow_result, Exception) else 0,
+            },
+            "source_errors": source_errors,
+            "opportunities_found": len(opportunities),
+            "opportunities": opportunities[:limit],
+            "method_fa": "تحلیل کندل‌های بسته‌شده ۱۵ دقیقه، ۱ ساعت و ۴ ساعت با EMA، RSI، ATR، شکست/بازپس‌گیری محدوده و تأیید حجم؛ سپس تطبیق با نمونه معاملات بزرگ اسپات یا فیوچرز.",
+            "limitations_fa": [
+                "جریان معاملات فقط نمونه‌ای از معاملات عمومی اخیر LBank است و هویت نهنگ‌ها را مشخص نمی‌کند.",
+                "اگر داده جریان معاملات برای یک دارایی موجود نباشد، امتیاز تکنیکال بدون تأیید جریان نمایش داده می‌شود.",
+                "حد ورود، حد ضرر و اهداف، سطوح تحلیلی بر پایه آخرین کندل بسته‌شده‌اند و ممکن است با قیمت زنده تفاوت داشته باشند.",
+                "این خروجی توصیه قطعی یا سفارش معاملاتی نیست؛ سفارش خودکار ثبت نمی‌شود."
+            ],
+            "execution": "signals_only_no_automatic_orders",
+        }
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise HTTPException(502, f"Combined opportunity scan failed: {type(err).__name__}: {str(err)[:180]}")
 
 
 async def fetch_recent_trades(session, category, symbol, limit=100):
