@@ -1,9 +1,12 @@
 package com.aicryptohunter.app
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,9 +14,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -537,17 +542,42 @@ private fun marketLines(category: String): List<String> {
     val rows = dataList(lbankPost("/api/v3/market/tickers-full", JSONObject().put("category", category)))
     return (0 until rows.length()).mapNotNull { i ->
         val x = rows.optJSONObject(i) ?: return@mapNotNull null
-        val s = x.optString("s").ifBlank { x.optString("symbol") }
-        if (s.isBlank()) null else s + " | " + fmt(number(x,"c","last","lastPrice","price","close")) + " | گردش " + usd(number(x,"u","turnover24","turnover","vol"))
-    }.take(35)
+        val symbol = x.optString("s").ifBlank { x.optString("symbol") }
+        if (symbol.isBlank()) null else Triple(symbol, number(x,"c","last","lastPrice","price","close"), number(x,"u","turnover24","turnover","vol"))
+    }.sortedByDescending { it.third }.take(50).map {
+        it.first + " | قیمت " + fmt(it.second) + " | گردش ۲۴ساعته " + usd(it.third)
+    }
 }
 private fun dexLines(): List<String> {
-    val arr = JSONArray(http("GET","https://api.dexscreener.com/token-profiles/latest/v1"))
-    return (0 until arr.length()).mapNotNull { i ->
-        val x = arr.optJSONObject(i) ?: return@mapNotNull null
-        val address = x.optString("tokenAddress")
-        if (address.isBlank()) null else x.optString("symbol").ifBlank { address.take(12) } + " • " + x.optString("chainId") + "\n" + address + "\n" + x.optString("url") + "\nپروفایل تازه؛ امنیت یا خرید نهنگ را ثابت نمی‌کند."
-    }.take(40)
+    val output = LinkedHashMap<String, String>()
+    try {
+        val boosts = JSONArray(http("GET","https://api.dexscreener.com/token-boosts/latest/v1"))
+        for (i in 0 until boosts.length()) {
+            val x = boosts.optJSONObject(i) ?: continue
+            val address = x.optString("tokenAddress")
+            val chain = x.optString("chainId")
+            if (address.isNotBlank()) {
+                val key = "$chain:$address"
+                output[key] = "🔥 توکن دارای Boost جدید • $chain\nآدرس: $address\nمقدار Boost: ${number(x,"totalAmount","amount")}\nhttps://dexscreener.com/$chain/$address\nBoost تبلیغاتی است و به‌معنای خرید واقعی یا اعتبار پروژه نیست."
+            }
+        }
+    } catch (_: Exception) { }
+    try {
+        val profiles = JSONArray(http("GET","https://api.dexscreener.com/token-profiles/latest/v1"))
+        for (i in 0 until profiles.length()) {
+            val x = profiles.optJSONObject(i) ?: continue
+            val address = x.optString("tokenAddress")
+            val chain = x.optString("chainId")
+            if (address.isNotBlank()) {
+                val key = "$chain:$address"
+                if (!output.containsKey(key)) output[key] = "🆕 پروفایل تازه • ${x.optString("symbol").ifBlank { address.take(12) }} • $chain\nآدرس: $address\n${x.optString("url")}\nپروفایل تازه؛ امنیت یا خرید نهنگ را ثابت نمی‌کند."
+            }
+        }
+    } catch (e: Exception) {
+        if (output.isEmpty()) throw e
+    }
+    if (output.isEmpty()) return listOf("فعلاً توکن تازه‌ای از منابع عمومی دریافت نشد.")
+    return output.values.take(60)
 }
 private val trackedPeople = listOf("elon musk","vitalik","cz","changpeng zhao","donald trump","jerome powell","michael saylor","arthur hayes","justin sun","cathie wood")
 
@@ -558,7 +588,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun HunterScreen() {
     val tabs = listOf("فیوچرز","اسپات","اخبار افراد","خریدهای بزرگ","LBank","DEX")
+    val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var autoRefresh by remember { mutableStateOf(false) }
+    var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
+    val cachedLines = remember { mutableStateMapOf<Int, List<String>>() }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("برای دریافت اطلاعات، تازه‌سازی را بزن.") }
     var lines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -579,14 +614,24 @@ private fun HunterScreen() {
                             val n=fetchNews(); val people=n.filter { a -> trackedPeople.any { a.text.contains(it) } }
                             listOf("اخبار افراد شاخص: "+people.size,"کل اخبار: "+n.size) + people.map { "⭐ "+it.title+"\n"+it.description.take(220)+"\n"+it.source+" • "+it.published+"\n"+it.url } + n.map { it.title+"\n"+it.description.take(160)+"\n"+it.source+" • "+it.published+"\n"+it.url }
                         }
-                        3 -> { val w=fetchWhales(); listOf("رویدادها: "+w.size,"داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند؛ ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+it.type+" • "+usd(it.usd)+"\n"+it.title+"\n"+it.details.take(250) } }
+                        3 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+it.type+" • "+usd(it.usd)+"\n"+it.title+"\n"+it.details.take(250) } }
                         4 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         else -> dexLines()
                     }
                 }
+                cachedLines[tab] = lines
+                lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
                 status = "به‌روزرسانی شد • "+lines.size+" مورد"
             } catch(e:Exception) { status="خطا: "+(e.message ?: "نامشخص"); lines=listOf(status) }
             busy=false
+        }
+    }
+    LaunchedEffect(autoRefresh, tab) {
+        if (autoRefresh) {
+            while (true) {
+                delay(if (tab <= 1) 120_000L else 60_000L)
+                if (!busy) refresh()
+            }
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -595,13 +640,23 @@ private fun HunterScreen() {
             Text("رادار چندبازاره • تحلیل و پایش، بدون سفارش خودکار",style=MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=emptyList();status="برای بارگذاری این بخش، تازه‌سازی را بزن."},label={Text(t)}) }
+            tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},label={Text(t)}) }
         }
         Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-            Text(status,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+            Column(Modifier.weight(1f)) { Text(status,style=MaterialTheme.typography.bodySmall); Text("آخرین دریافت: $lastUpdated",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary) }
             OutlinedButton(onClick={refresh()},enabled=!busy){Text(if(busy) "دریافت..." else "تازه‌سازی")}
         }
+        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                Switch(checked=autoRefresh,onCheckedChange={autoRefresh=it})
+                Spacer(Modifier.width(6.dp))
+                Text("پایش خودکار",style=MaterialTheme.typography.bodySmall)
+            }
+            Text(if(autoRefresh) "فعال • هر ۶۰ تا ۱۲۰ ثانیه" else "دریافت دستی",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+        }
+        OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,placeholder={Text("جست‌وجو در نماد، خبر یا آدرس...")},leadingIcon={Text("⌕")})
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val visibleLines = lines.filter { query.isBlank() || it.contains(query,ignoreCase=true) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(lines.isEmpty()) item {
                 Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
@@ -617,7 +672,18 @@ private fun HunterScreen() {
                     Spacer(Modifier.height(8.dp)); Text("برای دریافت داده واقعی این بخش، تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
                 } }
             }
-            items(lines) { line -> Card(Modifier.fillMaxWidth()){Text(line,Modifier.padding(12.dp),style=MaterialTheme.typography.bodyMedium)} }
+            items(visibleLines) { line ->
+                val urlMatch = Regex("https?://[^\\s]+").find(line)?.value?.trimEnd('.',',',')')
+                Card(Modifier.fillMaxWidth().then(if(urlMatch!=null) Modifier.clickable {
+                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlMatch))) } catch (_: Exception) { }
+                } else Modifier)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(line,style=MaterialTheme.typography.bodyMedium)
+                        if(urlMatch!=null) Text("برای بازکردن لینک لمس کن",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if(lines.isNotEmpty() && visibleLines.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
             tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=emptyList();status="برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇")[i])},label={Text(t,maxLines=1)}) }
