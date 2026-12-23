@@ -542,6 +542,117 @@ async def whale_activity(category: str = "linear", symbol: str = "BTCUSDT",
         raise HTTPException(502, f"LBank recent trades unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
+@app.get("/api/whales/scan")
+async def scan_large_trade_flows(category: str = "both", min_notional_usdt: float = 1000,
+                                 markets: int = 25, trades_per_market: int = 100,
+                                 limit: int = 30):
+    """Rank large public trade flow across liquid LBank spot and/or linear markets."""
+    if category not in ("spot", "linear", "both"):
+        raise HTTPException(400, "category must be spot, linear or both")
+    if min_notional_usdt < 100 or min_notional_usdt > 10000000:
+        raise HTTPException(400, "min_notional_usdt must be between 100 and 10000000")
+    if markets < 1 or markets > 60:
+        raise HTTPException(400, "markets must be between 1 and 60")
+    if trades_per_market < 1 or trades_per_market > 100:
+        raise HTTPException(400, "trades_per_market must be between 1 and 100")
+    if limit < 1 or limit > 100:
+        raise HTTPException(400, "limit must be between 1 and 100")
+
+    timeout = aiohttp.ClientTimeout(total=35)
+    output, failures = [], []
+    semaphore = asyncio.Semaphore(4)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            market_jobs = []
+            if category in ("spot", "both"):
+                spot_rows = await fetch_spot_tickers(session)
+                for item in spot_rows[:markets]:
+                    market_jobs.append(("spot", item["symbol"], item["normalized_symbol"], item["turnover24"]))
+            if category in ("linear", "both"):
+                ex = await get_exchange()
+                all_markets = ex.markets or {}
+                tickers = await ex.fetch_tickers()
+                futures_rows = []
+                for ccxt_symbol, market in all_markets.items():
+                    if not market.get("swap") or market.get("quote") != "USDT" or not market.get("active", True):
+                        continue
+                    ticker = tickers.get(ccxt_symbol) or {}
+                    turnover = num(ticker.get("quoteVolume"))
+                    if num(ticker.get("last")) > 0 and turnover >= MIN_TURNOVER_USDT:
+                        futures_rows.append((turnover, ccxt_symbol, market))
+                futures_rows.sort(reverse=True, key=lambda x: x[0])
+                for turnover, ccxt_symbol, market in futures_rows[:markets]:
+                    symbol = f"{market['base']}{market['quote']}".upper()
+                    market_jobs.append(("linear", symbol, ccxt_symbol, turnover))
+
+            async def inspect_market(job):
+                cat, api_symbol, display_symbol, turnover = job
+                async with semaphore:
+                    try:
+                        rows = await fetch_recent_trades(session, cat, api_symbol, trades_per_market)
+                        buy_total = sell_total = large_buy = large_sell = 0.0
+                        large_count = buy_count = sell_count = 0
+                        latest_age = None
+                        for row in rows:
+                            price, qty = num(row.get("price")), num(row.get("size"))
+                            side = str(row.get("side", "")).upper()
+                            if price <= 0 or qty <= 0 or side not in ("BUY", "SELL"):
+                                continue
+                            value = price * qty
+                            if side == "BUY":
+                                buy_total += value
+                            else:
+                                sell_total += value
+                            if value >= min_notional_usdt:
+                                large_count += 1
+                                if side == "BUY":
+                                    large_buy += value
+                                    buy_count += 1
+                                else:
+                                    large_sell += value
+                                    sell_count += 1
+                            ts = int(num(row.get("ts")))
+                            age = max(0, round((time.time() * 1000 - ts) / 1000, 1)) if ts else None
+                            if age is not None:
+                                latest_age = age if latest_age is None else min(latest_age, age)
+                        return {
+                            "category": cat, "symbol": display_symbol,
+                            "sampled_trades": len(rows), "turnover_24h_usdt": round(turnover, 2),
+                            "large_trade_count": large_count, "large_buy_count": buy_count,
+                            "large_sell_count": sell_count,
+                            "large_buy_volume_usdt": round(large_buy, 2),
+                            "large_sell_volume_usdt": round(large_sell, 2),
+                            "large_trade_net_flow_usdt": round(large_buy - large_sell, 2),
+                            "all_buy_volume_usdt": round(buy_total, 2),
+                            "all_sell_volume_usdt": round(sell_total, 2),
+                            "latest_trade_age_seconds": latest_age,
+                        }, None
+                    except Exception as err:
+                        return None, {"category": cat, "symbol": display_symbol,
+                                      "error": type(err).__name__, "message": str(err)[:160]}
+
+            results = await asyncio.gather(*(inspect_market(job) for job in market_jobs))
+        for item, failure in results:
+            if item:
+                output.append(item)
+            if failure:
+                failures.append(failure)
+        output.sort(key=lambda x: (x["large_trade_net_flow_usdt"], x["large_trade_count"]), reverse=True)
+        return {
+            "exchange": "LBank", "generated_at": datetime.now(timezone.utc).isoformat(),
+            "category": category, "source": "LBank public recent-trades API",
+            "markets_requested_per_category": markets, "markets_scanned": len(output),
+            "market_scan_failures": len(failures), "failure_samples": failures[:10],
+            "large_trade_threshold_usdt": min_notional_usdt,
+            "trades_sampled_per_market": trades_per_market,
+            "ranked_by": "large_trade_net_flow_usdt_descending",
+            "markets": output[:limit],
+            "note": "جریان معاملات بزرگِ قابل مشاهده در نمونه اخیر هر بازار است؛ کیف پول یا هویت نهنگ مشخص نمی‌شود و این نمونه کل جریان بازار نیست. رتبه‌بندی به‌تنهایی سیگنال خرید یا فروش نیست."
+        }
+    except Exception as err:
+        raise HTTPException(502, f"LBank multi-market whale scan unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
 @app.on_event("shutdown")
 async def shutdown():
     global exchange
