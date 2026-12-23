@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "rss-boilerplate-and-ticker-regex-fix-2026-12-24-0635"
+BUILD_MARKER = "rss-publisher-footer-filter-2026-12-24-0645"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -1002,15 +1002,30 @@ RADAR_FIGURES = {
 }
 
 def _news_item_search_text(item):
-    """Remove publisher boilerplate that can create false asset matches."""
+    """Build matching text while removing RSS publisher and syndication boilerplate."""
     title = str(item.get("title") or "")
     summary = str(item.get("summary") or "")
     source = str(item.get("source") or "")
-    if source and summary.lower().startswith(source.lower()):
-        summary = summary[len(source):].lstrip(" :-–—|")
-    # Some feeds repeat the headline after the publisher name.
-    if title and summary.lower().startswith(title.lower()):
-        summary = summary[len(title):].lstrip(" :-–—|")
+
+    # Publisher names in RSS summaries are metadata, not asset mentions.
+    if source:
+        summary = re.sub(re.escape(source), " ", summary, flags=re.IGNORECASE)
+
+    # Bitcoin Magazine appends a repeated headline and attribution footer;
+    # neither should create extra asset matches.
+    summary = re.sub(
+        r"(?is)\\bthis post\\b.*?\\bfirst appeared on\\b.*$",
+        " ",
+        summary,
+    )
+    summary = re.sub(
+        r"(?is)\\bread the full story on\\b.*$",
+        " ",
+        summary,
+    )
+    if title:
+        summary = re.sub(re.escape(title), " ", summary, flags=re.IGNORECASE)
+
     return (title + " " + summary).strip()
 
 
