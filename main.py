@@ -1091,7 +1091,8 @@ def _radar_persian_category(category):
 
 async def _radar_confirm_one_market(session, base, category):
     """Check closed 15m candle volume/price and recent public trade flow for one LBank market."""
-    symbol = f"{base}usdt" if category == "spot" else f"{base}USDT"
+    # LBank spot pairs use BASE_quote format (e.g. btc_usdt); linear uses BASEUSDT.
+    symbol = f"{base}_usdt" if category == "spot" else f"{base}USDT"
     candle_task = fetch_lbank_ohlcv(session, symbol, category, "15m", limit=60)
     trade_task = fetch_recent_trades(session, category, symbol, limit=100)
     candles, rows = await asyncio.gather(candle_task, trade_task)
