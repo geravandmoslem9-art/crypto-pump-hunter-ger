@@ -191,6 +191,21 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt):
     }
 
 
+@app.get("/")
+async def root():
+    return {
+        "service": APP_NAME,
+        "status": "online",
+        "message": "AI Crypto Hunter backend is running.",
+        "endpoints": {
+            "health": "/api/health",
+            "config": "/api/config",
+            "signals": "/api/signals",
+            "api_docs": "/docs",
+        },
+    }
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "service": APP_NAME, "time": datetime.now(timezone.utc).isoformat()}
