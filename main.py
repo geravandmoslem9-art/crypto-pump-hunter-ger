@@ -256,18 +256,26 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                         ex.fetch_ohlcv(symbol, "1h", limit=100),
                         ex.fetch_ohlcv(symbol, "4h", limit=100),
                     )
-                    return analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
-                except Exception:
-                    return None
+                    candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
+                    signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt)
+                    return {"signal": signal, "candles_ok": candle_ok, "error": None}
+                except Exception as err:
+                    return {"signal": None, "candles_ok": False, "error": type(err).__name__}
 
         results = await asyncio.gather(*(scan(x) for x in selected))
-        found = [x for x in results if x]
+        found = [x["signal"] for x in results if x["signal"]]
+        candle_success = sum(1 for x in results if x["candles_ok"])
+        fetch_failures = [x["error"] for x in results if x["error"]]
         found.sort(key=lambda x: (x["score"], x["turnover_24h_usdt"]), reverse=True)
         return {
             "exchange": "LBank",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "total_active_usdt_swaps": len(swaps),
             "liquid_markets_considered": len(selected),
+            "candle_data_success": candle_success,
+            "candle_fetch_failures": len(fetch_failures),
+            "failure_types": sorted(set(fetch_failures)),
+            "analysis_rejected": candle_success - len(found),
             "signals_found": len(found),
             "risk_usdt": risk_usdt,
             "signals": found[:max(1, min(limit, 50))],
