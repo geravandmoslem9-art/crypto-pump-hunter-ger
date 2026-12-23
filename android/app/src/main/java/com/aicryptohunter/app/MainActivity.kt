@@ -686,7 +686,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleLines.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=emptyList();status="برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇")[i])},label={Text(t,maxLines=1)}) }
+            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇")[i])},label={Text(t,maxLines=1)}) }
         }
     }
 }
