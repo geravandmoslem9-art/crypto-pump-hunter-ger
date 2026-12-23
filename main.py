@@ -1002,21 +1002,10 @@ RADAR_FIGURES = {
 }
 
 def _radar_patterns():
-    mapping = {}
-    for symbol, aliases in RADAR_ASSET_NAMES.items():
-        mapping[symbol] = aliases
-    # Add longer LBank-listed tickers dynamically. Short/common tickers are excluded to reduce false matches.
-    try:
-        ex = exchange
-        if ex and ex.markets:
-            for market in ex.markets.values():
-                base = str(market.get("base") or "").upper()
-                if len(base) >= 4 and base not in RADAR_EXCLUDED_TICKERS:
-                    mapping.setdefault(base, [base])
-    except Exception:
-        pass
+    # Curated asset names may match naturally in prose; raw exchange tickers must
+    # have an explicit ticker marker/pair format to avoid matching ordinary words.
     patterns = {}
-    for symbol, aliases in mapping.items():
+    for symbol, aliases in RADAR_ASSET_NAMES.items():
         if symbol in RADAR_EXCLUDED_TICKERS:
             continue
         compiled = []
@@ -1030,6 +1019,25 @@ def _radar_patterns():
             ))
         if compiled:
             patterns[symbol] = compiled
+
+    # Dynamic LBank tickers are accepted only in explicit market notation:
+    # $TICKER, TICKER/USDT, TICKER-USDT, or TICKERUSDT.
+    try:
+        ex = exchange
+        if ex and ex.markets:
+            for market in ex.markets.values():
+                base = str(market.get("base") or "").upper()
+                if len(base) < 4 or base in RADAR_EXCLUDED_TICKERS or base in patterns:
+                    continue
+                ticker_pattern = re.compile(
+                    r"(?<![A-Z0-9])(?:\\$" + re.escape(base)
+                    + r"|" + re.escape(base) + r"\\s*(?:/|-)\\s*USDT"
+                    + r"|" + re.escape(base) + r"USDT)(?![A-Z0-9])",
+                    re.IGNORECASE
+                )
+                patterns[base] = [ticker_pattern]
+    except Exception:
+        pass
     return patterns
 
 def _radar_figure_mentions(text):
