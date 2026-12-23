@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "rss-boilerplate-and-ticker-regex-fix-2026-12-24-0630"
+BUILD_MARKER = "rss-boilerplate-and-ticker-regex-fix-2026-12-24-0635"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -1043,8 +1043,8 @@ def _radar_patterns():
                 if len(base) < 4 or base in RADAR_EXCLUDED_TICKERS or base in patterns:
                     continue
                 ticker_pattern = re.compile(
-                    r"(?<![A-Z0-9])(?:\\$" + re.escape(base)
-                    + r"|" + re.escape(base) + r"\\s*(?:/|-)\\s*USDT"
+                    r"(?<![A-Z0-9])(?:\$" + re.escape(base)
+                    + r"|" + re.escape(base) + r"\s*(?:/|-)\s*USDT"
                     + r"|" + re.escape(base) + r"USDT)(?![A-Z0-9])",
                     re.IGNORECASE
                 )
