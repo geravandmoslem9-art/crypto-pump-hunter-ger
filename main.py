@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "news-market-flow-confirmation-2026-12-24-0715"
+BUILD_MARKER = "cross-market-flow-hunter-v2-2026-12-24"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -292,6 +292,7 @@ async def root():
             "health": "/api/health",
             "config": "/api/config",
             "signals": "/api/signals",
+            "flow_scan": "/api/flow/scan",
             "api_docs": "/docs",
         },
     }
@@ -299,7 +300,7 @@ async def root():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "service": APP_NAME, "build_marker": BUILD_MARKER, "time": datetime.now(timezone.utc).isoformat()}
+    return {"ok": True, "service": APP_NAME, "build_marker": BUILD_MARKER, "flow_scan": "/api/flow/scan", "time": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/config")
@@ -312,6 +313,7 @@ async def config():
         "default_capital_usdt": 500,
         "default_risk_usdt": RISK_USDT_DEFAULT,
         "scan_limit": SCAN_LIMIT,
+        "flow_scan": "/api/flow/scan",
         "execution": "signals_only",
     }
 
