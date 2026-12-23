@@ -1372,6 +1372,11 @@ async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
         result = {"asset": base, "spot_flow": paired.get("spot"),
                   "futures_flow": paired.get("linear")}
         async def candle_check(category):
+            # Do not request candles for a market that did not return a valid
+            # recent-trades row. Some LBank assets are listed on only one side.
+            if not paired.get(category):
+                return {"status": "not_available_or_not_sampled",
+                        "reason": "No valid recent-trades market was found for this asset/category."}
             symbol = f"{base.lower()}_usdt" if category == "spot" else f"{base}USDT"
             async with semaphore:
                 candles = await fetch_lbank_ohlcv(
@@ -1456,8 +1461,10 @@ async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
                              x["flow_score"]), reverse=True)
     response = {
         "exchange": "LBank", "generated_at": datetime.now(timezone.utc).isoformat(),
-        "engine": "cross_market_money_flow_hunter_v1",
+        "engine": "cross_market_money_flow_hunter_v2",
         "markets_scanned": len(rows), "scan_failures": len(failures),
+        "spot_flow_markets": sum(1 for x in flow.get("markets", []) if x.get("category") == "spot"),
+        "futures_flow_markets": sum(1 for x in flow.get("markets", []) if x.get("category") == "linear"),
         "failure_samples": failures[:5], "large_trade_source": flow.get("source"),
         "large_trade_threshold_usdt": min_notional_usdt,
         "trades_sampled_per_market": trades_per_market,
