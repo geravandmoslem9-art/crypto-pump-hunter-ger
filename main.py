@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "large-trades-flow-monitor-2026-12-24-0030"
+BUILD_MARKER = "multi-market-flow-scoring-2026-12-24-0100"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -615,6 +615,19 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
                             age = max(0, round((time.time() * 1000 - ts) / 1000, 1)) if ts else None
                             if age is not None:
                                 latest_age = age if latest_age is None else min(latest_age, age)
+                        large_gross = large_buy + large_sell
+                        large_net = large_buy - large_sell
+                        flow_ratio = (large_net / large_gross) if large_gross > 0 else 0.0
+                        sample_gross = buy_total + sell_total
+                        sample_ratio = ((buy_total - sell_total) / sample_gross) if sample_gross > 0 else 0.0
+                        if large_count >= 3 and flow_ratio >= 0.15:
+                            flow_bias = "buy_pressure_in_sample"
+                        elif large_count >= 3 and flow_ratio <= -0.15:
+                            flow_bias = "sell_pressure_in_sample"
+                        else:
+                            flow_bias = "mixed_or_insufficient_sample"
+                        confidence = "low" if large_count < 3 else ("medium" if large_count < 10 else "higher_sample_size")
+                        strength = min(100.0, abs(flow_ratio) * 100.0) * min(1.0, large_count / 10.0)
                         return {
                             "category": cat, "symbol": display_symbol,
                             "sampled_trades": len(rows), "turnover_24h_usdt": round(turnover, 2),
@@ -622,7 +635,11 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
                             "large_sell_count": sell_count,
                             "large_buy_volume_usdt": round(large_buy, 2),
                             "large_sell_volume_usdt": round(large_sell, 2),
-                            "large_trade_net_flow_usdt": round(large_buy - large_sell, 2),
+                            "large_trade_net_flow_usdt": round(large_net, 2),
+                            "large_flow_imbalance_pct": round(flow_ratio * 100, 2),
+                            "sample_buy_sell_imbalance_pct": round(sample_ratio * 100, 2),
+                            "flow_bias": flow_bias, "sample_confidence": confidence,
+                            "flow_strength_score": round(strength, 1),
                             "all_buy_volume_usdt": round(buy_total, 2),
                             "all_sell_volume_usdt": round(sell_total, 2),
                             "latest_trade_age_seconds": latest_age,
@@ -637,7 +654,7 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
                 output.append(item)
             if failure:
                 failures.append(failure)
-        output.sort(key=lambda x: (x["large_trade_net_flow_usdt"], x["large_trade_count"]), reverse=True)
+        output.sort(key=lambda x: (x["flow_strength_score"], x["large_trade_count"], x["large_trade_net_flow_usdt"]), reverse=True)
         return {
             "exchange": "LBank", "generated_at": datetime.now(timezone.utc).isoformat(),
             "category": category, "source": "LBank public recent-trades API",
@@ -645,7 +662,7 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
             "market_scan_failures": len(failures), "failure_samples": failures[:10],
             "large_trade_threshold_usdt": min_notional_usdt,
             "trades_sampled_per_market": trades_per_market,
-            "ranked_by": "large_trade_net_flow_usdt_descending",
+            "ranked_by": "normalized_large_flow_strength_then_sample_size",
             "markets": output[:limit],
             "note": "جریان معاملات بزرگِ قابل مشاهده در نمونه اخیر هر بازار است؛ کیف پول یا هویت نهنگ مشخص نمی‌شود و این نمونه کل جریان بازار نیست. رتبه‌بندی به‌تنهایی سیگنال خرید یا فروش نیست."
         }
