@@ -163,99 +163,31 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 
 private fun fetchNews(): List<Article> {
-    val xml = http(
-        "GET",
-        "https://cointelegraph.com/rss",
-        null,
-        mapOf(
-            "Accept" to "application/rss+xml, application/xml, text/xml",
-            "User-Agent" to "Mozilla/5.0 AI-Crypto-Hunter"
-        )
-    )
-
-    val parser = android.util.Xml.newPullParser()
-    parser.setInput(java.io.StringReader(xml))
-
+    // Request Persian output from the multilingual news service.
+    val root = getJson("$NEWS/api/news?lang=fa&limit=30")
+    val rows = arrayAt(root, "articles", "data.articles", "data", "results")
+        ?: throw IllegalStateException("ساختار پاسخ اخبار قابل‌شناسایی نیست")
     val articles = ArrayList<Article>()
-    var insideItem = false
-    var tag = ""
-    var title = StringBuilder()
-    var description = StringBuilder()
-    var link = StringBuilder()
-    var published = StringBuilder()
-
-    var event = parser.eventType
-
-    while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-        when (event) {
-            org.xmlpull.v1.XmlPullParser.START_TAG -> {
-                val name = parser.name.lowercase(Locale.US)
-                if (name == "item") {
-                    insideItem = true
-                    tag = ""
-                    title = StringBuilder()
-                    description = StringBuilder()
-                    link = StringBuilder()
-                    published = StringBuilder()
-                } else if (insideItem) {
-                    tag = name
-                }
+    for (i in 0 until rows.length()) {
+        val x = rows.optJSONObject(i) ?: continue
+        fun field(vararg keys: String): String {
+            for (key in keys) {
+                val value = x.optString(key, "").trim()
+                if (value.isNotBlank() && value != "null") return value
             }
-
-            org.xmlpull.v1.XmlPullParser.TEXT,
-            org.xmlpull.v1.XmlPullParser.CDSECT -> {
-                if (insideItem) {
-                    when (tag) {
-                        "title" -> title.append(parser.text)
-                        "description" -> description.append(parser.text)
-                        "link" -> link.append(parser.text)
-                        "pubdate" -> published.append(parser.text)
-                    }
-                }
-            }
-
-            org.xmlpull.v1.XmlPullParser.END_TAG -> {
-                if (parser.name.equals("item", ignoreCase = true) && insideItem) {
-                    val cleanTitle = title.toString().trim()
-
-                    if (cleanTitle.isNotBlank()) {
-                        val cleanDescription = description.toString()
-                            .replace(Regex("<[^>]*>"), " ")
-                            .replace("&amp;", "&")
-                            .replace("&quot;", "\"")
-                            .replace("&#39;", "'")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-
-                        articles.add(
-                            Article(
-                                cleanTitle,
-                                cleanDescription,
-                                link.toString().trim(),
-                                "Cointelegraph",
-                                published.toString().trim()
-                            )
-                        )
-                    }
-
-                    insideItem = false
-                    tag = ""
-                } else if (insideItem) {
-                    tag = ""
-                }
-            }
+            return ""
         }
-
-        event = parser.next()
+        val title = field("title", "headline")
+        if (title.isBlank()) continue
+        val description = field("description", "summary", "content", "excerpt")
+        val url = field("url", "link")
+        val source = field("source", "source_name").ifBlank { "منابع خبری رمزارز" }
+        val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
+        articles.add(Article(title, description, url, source, published))
     }
-
-    if (articles.isEmpty()) {
-        throw IllegalStateException("هیچ خبر قابل‌خواندنی از RSS دریافت نشد")
-    }
-
+    if (articles.isEmpty()) throw IllegalStateException("خبر فارسی از منبع دریافت شد اما فهرست آن خالی است")
     return articles.take(30)
 }
-
 
 private fun fetchWhales(): List<WhaleEvent> {
     val root = getJson(
@@ -612,13 +544,13 @@ private fun HunterScreen() {
                         0,1 -> {
                             val r = scanAll(if(tab==0) "linear" else "spot", timeframe)
                             listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
-                                r.signals.map { s -> s.symbol+" • "+s.side+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nنسبت سود به زیان "+String.format(Locale.US,"%.2fR",abs(s.target1-s.entry)/abs(s.entry-s.stop))+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.decisionReason+"\n"+s.reasons.joinToString("؛ ") }
+                                r.signals.map { s -> s.symbol+" • "+(if(s.side=="LONG") "لانگ" else "شورت")+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nنسبت سود به زیان "+String.format(Locale.US,"%.2fR",abs(s.target1-s.entry)/abs(s.entry-s.stop))+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.decisionReason+"\n"+s.reasons.joinToString("؛ ") }
                         }
                         2 -> {
                             val n=fetchNews(); val people=n.filter { a -> trackedPeople.any { a.text.contains(it) } }
                             listOf("اخبار افراد شاخص: "+people.size,"کل اخبار: "+n.size) + people.map { "⭐ "+it.title+"\n"+it.description.take(220)+"\n"+it.source+" • "+it.published+"\n"+it.url } + n.map { it.title+"\n"+it.description.take(160)+"\n"+it.source+" • "+it.published+"\n"+it.url }
                         }
-                        3 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+it.type+" • "+usd(it.usd)+"\n"+it.title+"\n"+it.details.take(250) } }
+                        3 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." } }
                         4 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         else -> dexLines()
                     }
