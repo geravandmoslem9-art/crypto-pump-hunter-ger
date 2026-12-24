@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "lbank-v3-full-tickers-and-candle-parser-v2-2026-12-24"
+BUILD_MARKER = "lbank-v3-persian-news-translation-v1-2026-12-24"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -942,6 +942,75 @@ def _clean_news_text(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
+NEWS_TRANSLATION_CACHE = {}
+NEWS_TRANSLATION_CACHE_TTL = 86400
+NEWS_TRANSLATION_SEMAPHORE = asyncio.Semaphore(4)
+
+
+async def _translate_news_text_fa(value, session):
+    text_value = _clean_news_text(value)
+    if not text_value:
+        return ""
+    # Avoid unnecessary translation for text that is already predominantly Persian.
+    persian_chars = len(re.findall(r"[\\u0600-\\u06FF]", text_value))
+    if persian_chars >= max(3, int(len(text_value) * 0.18)):
+        return text_value
+    key = text_value[:1800]
+    cached = NEWS_TRANSLATION_CACHE.get(key)
+    now = time.time()
+    if cached and now - cached[0] < NEWS_TRANSLATION_CACHE_TTL:
+        return cached[1]
+    url = "https://translate.googleapis.com/translate_a/single"
+    try:
+        async with NEWS_TRANSLATION_SEMAPHORE:
+            async with session.get(
+                url,
+                params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": key},
+            ) as response:
+                response.raise_for_status()
+                payload = await response.json(content_type=None)
+        translated = "".join(
+            str(part[0]) for part in (payload[0] or [])
+            if isinstance(part, list) and part and part[0]
+        ).strip()
+        if translated:
+            NEWS_TRANSLATION_CACHE[key] = (now, translated)
+            return translated
+    except Exception:
+        pass
+    return text_value
+
+
+async def _translate_news_items(items):
+    if not items:
+        return items
+    timeout = aiohttp.ClientTimeout(total=12, connect=5)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def translate_item(item):
+            original_title = item.get("title", "")
+            original_description = item.get("description", "")
+            title_fa, description_fa = await asyncio.gather(
+                _translate_news_text_fa(original_title, session),
+                _translate_news_text_fa(original_description, session),
+            )
+            title_is_persian = title_fa != original_title or bool(re.search(r"[\\u0600-\\u06FF]", title_fa))
+            description_is_persian = (
+                not original_description or description_fa != original_description
+                or bool(re.search(r"[\\u0600-\\u06FF]", description_fa))
+            )
+            return {
+                **item,
+                "title_original": original_title,
+                "description_original": original_description,
+                "title": title_fa,
+                "description": description_fa,
+                "title_fa": title_fa,
+                "description_fa": description_fa,
+                "translation_status": "translated" if title_is_persian and description_is_persian else "partial_or_unavailable",
+            }
+        return await asyncio.gather(*(translate_item(item) for item in items))
+
+
 def _parse_news_time(value):
     if not value:
         return None
@@ -1082,6 +1151,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
             "is_verified_fact": False,
         })
     matched.sort(key=lambda x: x["published_at"] or "", reverse=True)
+    matched = await _translate_news_items(matched)
     response = {
         "exchange": "multi_source_public_rss",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1473,6 +1543,7 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
         })
     alerts, market_confirmation_summary = await _radar_attach_market_confirmation(alerts)
     alerts.sort(key=lambda x: (x["news_plus_money_alert"], x["importance"] == "high", x["published_at"] or ""), reverse=True)
+    alerts = await _translate_news_items(alerts[:limit])
     response = {
         "exchange": "multi_source_public_rss",
         "generated_at": datetime.now(timezone.utc).isoformat(),
