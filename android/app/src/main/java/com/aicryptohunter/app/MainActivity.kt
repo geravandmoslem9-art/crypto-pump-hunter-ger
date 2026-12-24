@@ -165,16 +165,31 @@ private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).remo
 private fun translateToPersian(text: String): String {
     if (text.isBlank()) return text
     return try {
-        val encoded = URLEncoder.encode(text.take(1800), "UTF-8")
+        val encoded = URLEncoder.encode(text.take(3500), "UTF-8")
         val response = JSONArray(http("GET", "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=fa&dt=t&q=$encoded"))
         val chunks = response.optJSONArray(0) ?: return text
-        buildString {
+        val translated = buildString {
             for (i in 0 until chunks.length()) {
                 val part = chunks.optJSONArray(i)?.optString(0).orEmpty()
                 if (part.isNotBlank() && part != "null") append(part)
             }
-        }.ifBlank { text }
+        }.trim()
+        if (translated.isBlank()) text else normalizeCryptoPersian(translated)
     } catch (_: Exception) { text }
+}
+
+private fun normalizeCryptoPersian(input: String): String {
+    val terms = linkedMapOf(
+        "بیت کوین" to "بیت‌کوین", "اتریوم" to "اتریوم", "نهنگ ها" to "نهنگ‌ها",
+        "صندوق قابل معامله در بورس" to "صندوق قابل معامله بورسی (ETF)",
+        "کمیسیون بورس و اوراق بهادار آمریکا" to "کمیسیون بورس آمریکا (SEC)",
+        "فدرال رزرو" to "فدرال رزرو", "نقدینگی" to "نقدشوندگی",
+        "قراردادهای آتی" to "فیوچرز", "بازار نقدی" to "اسپات",
+        "تصفیه" to "لیکوییدیشن", "ورودی" to "ورود سرمایه", "خروجی" to "خروج سرمایه"
+    )
+    var result = input
+    for ((from, to) in terms) result = result.replace(from, to, ignoreCase = true)
+    return result
 }
 
 private fun fetchNews(): List<Article> {
@@ -198,13 +213,10 @@ private fun fetchNews(): List<Article> {
         val url = field("url", "link")
         val source = field("source", "source_name").ifBlank { "منابع خبری رمزارز" }
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
-        val translated = translateToPersian(title + if (description.isNotBlank()) "\n\n" + description else "")
-        val translatedParts = translated.split("\n\n", limit = 2)
-        articles.add(Article(
-            translatedParts.firstOrNull()?.ifBlank { title } ?: title,
-            translatedParts.getOrNull(1)?.ifBlank { description } ?: description,
-            url, source, published
-        ))
+        // Translate headline and body separately to preserve their meaning and layout.
+        val faTitle = translateToPersian(title).ifBlank { title }
+        val faDescription = if (description.isBlank()) "" else translateToPersian(description).ifBlank { description }
+        articles.add(Article(faTitle, faDescription, url, source, published))
     }
     if (articles.isEmpty()) throw IllegalStateException("منبع خبری پاسخ داد اما خبر قابل‌نمایشی برنگرداند")
     return articles.take(30)
