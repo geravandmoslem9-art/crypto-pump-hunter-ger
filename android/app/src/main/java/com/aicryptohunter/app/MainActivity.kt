@@ -42,8 +42,12 @@ private const val MAX_CANDIDATES = 8
 private const val MIN_SIGNAL_SCORE = 68
 
 private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
-private data class Article(val title: String, val description: String, val url: String, val source: String, val published: String) {
-    val text: String get() = "$title $description".lowercase(Locale.US)
+private data class Article(
+    val title: String, val description: String, val url: String, val source: String, val published: String,
+    val originalTitle: String = "", val originalDescription: String = ""
+) {
+    // Keep source-language text for symbol matching and sentiment rules after Persian translation.
+    val text: String get() = "$title $description $originalTitle $originalDescription".lowercase(Locale.US)
 }
 private data class WhaleEvent(val asset: String, val type: String, val usd: Double, val title: String, val details: String) {
     val text: String get() = "$type $title $details".lowercase(Locale.US)
@@ -57,7 +61,8 @@ private data class Signal(// Add preliminary signal fields
 )
 private data class ScanReport(
     val signals: List<Signal>, val status: String, val technicalStatus: String,
-    val whaleStatus: String, val newsStatus: String, val checked: Int, val errors: List<String>
+    val whaleStatus: String, val newsStatus: String, val checked: Int, val errors: List<String>,
+    val articles: List<Article>
 )
 private data class MarketContext(val ticker: JSONObject, val candles15: List<Candle>, val candles1h: List<Candle>)
 
@@ -162,20 +167,34 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 }
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 
+private fun containsPersian(value: String): Boolean =
+    value.any { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF' }
+
 private fun translateToPersian(text: String): String {
-    if (text.isBlank()) return text
-    return try {
-        val encoded = URLEncoder.encode(text.take(3500), "UTF-8")
+    if (text.isBlank() || containsPersian(text)) return normalizeCryptoPersian(text)
+    val source = text.take(3500)
+    val encoded = URLEncoder.encode(source, "UTF-8")
+
+    // Try Google first, then MyMemory. Never silently label English text as Persian.
+    try {
         val response = JSONArray(http("GET", "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=fa&dt=t&q=$encoded"))
-        val chunks = response.optJSONArray(0) ?: return text
+        val chunks = response.optJSONArray(0)
         val translated = buildString {
-            for (i in 0 until chunks.length()) {
+            if (chunks != null) for (i in 0 until chunks.length()) {
                 val part = chunks.optJSONArray(i)?.optString(0).orEmpty()
                 if (part.isNotBlank() && part != "null") append(part)
             }
         }.trim()
-        if (translated.isBlank()) text else normalizeCryptoPersian(translated)
-    } catch (_: Exception) { text }
+        if (containsPersian(translated)) return normalizeCryptoPersian(translated)
+    } catch (_: Exception) { }
+
+    try {
+        val response = getJson("https://api.mymemory.translated.net/get?q=$encoded&langpair=en%7Cfa")
+        val translated = response.optJSONObject("responseData")?.optString("translatedText").orEmpty().trim()
+        if (containsPersian(translated)) return normalizeCryptoPersian(translated)
+    } catch (_: Exception) { }
+
+    return "ترجمهٔ فارسی فعلاً در دسترس نیست؛ متن اصلی: $text"
 }
 
 private fun normalizeCryptoPersian(input: String): String {
@@ -214,9 +233,9 @@ private fun fetchNews(): List<Article> {
         val source = field("source", "source_name").ifBlank { "منابع خبری رمزارز" }
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
         // Translate headline and body separately to preserve their meaning and layout.
-        val faTitle = translateToPersian(title).ifBlank { title }
-        val faDescription = if (description.isBlank()) "" else translateToPersian(description).ifBlank { description }
-        articles.add(Article(faTitle, faDescription, url, source, published))
+        val faTitle = translateToPersian(title)
+        val faDescription = if (description.isBlank()) "" else translateToPersian(description)
+        articles.add(Article(faTitle, faDescription, url, source, published, title, description))
     }
     if (articles.isEmpty()) throw IllegalStateException("منبع خبری پاسخ داد اما خبر قابل‌نمایشی برنگرداند")
     return articles.take(30)
@@ -501,7 +520,7 @@ results.add(combined.copy(qualified = qualified, decisionReason = decision))
     val qualifiedCount = results.count { it.qualified }
 val preliminaryCount = results.size - qualifiedCount
 val status = "اسکن تمام شد؛ $qualifiedCount سیگنال واجد شرایط اولیه و $preliminaryCount فرصت زیر حد نصاب"
-    return ScanReport(results.sortedByDescending { it.score }, status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8))
+    return ScanReport(results.sortedByDescending { it.score }, status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8), articles)
 }
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
 
@@ -578,6 +597,9 @@ private fun HunterScreen() {
                         0,1 -> {
                             val r = scanAll(if(tab==0) "linear" else "spot", timeframe)
                             listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
+                                (if (r.articles.isNotEmpty()) listOf("📰 خبرهای دریافت‌شده (برای دیدن جزئیات، کارت «خبر دریافت شد» را لمس کن)") +
+                                    r.articles.map { a -> "📰 "+a.title+"\n"+a.description.take(500)+"\nمنبع: "+a.source+" • "+a.published+"\n"+a.url }
+                                 else listOf("برای این اسکن خبر قابل‌نمایشی دریافت نشد.")) +
                                 r.signals.map { s -> s.symbol+" • "+(if(s.side=="LONG") "لانگ" else "شورت")+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nنسبت سود به زیان "+String.format(Locale.US,"%.2fR",abs(s.target1-s.entry)/abs(s.entry-s.stop))+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.decisionReason+"\n"+s.reasons.joinToString("؛ ") }
                         }
                         2 -> {
