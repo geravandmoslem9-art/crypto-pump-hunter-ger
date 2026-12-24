@@ -1,4 +1,4 @@
-name: Python syntax check
+name: Python syntax and unit tests
 
 on:
   push:
@@ -7,12 +7,16 @@ on:
     branches: [main]
 
 jobs:
-  syntax:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Compile backend
-        run: python -m py_compile main.py
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+      - name: Compile backend and tests
+        run: python -m py_compile main.py tests/test_backend.py
+      - name: Run backend unit tests
+        run: python -m unittest discover -s tests -v
