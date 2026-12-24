@@ -162,8 +162,23 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
 }
 private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
 
+private fun translateToPersian(text: String): String {
+    if (text.isBlank()) return text
+    return try {
+        val encoded = URLEncoder.encode(text.take(1800), "UTF-8")
+        val response = JSONArray(http("GET", "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=fa&dt=t&q=$encoded"))
+        val chunks = response.optJSONArray(0) ?: return text
+        buildString {
+            for (i in 0 until chunks.length()) {
+                val part = chunks.optJSONArray(i)?.optString(0).orEmpty()
+                if (part.isNotBlank() && part != "null") append(part)
+            }
+        }.ifBlank { text }
+    } catch (_: Exception) { text }
+}
+
 private fun fetchNews(): List<Article> {
-    // The provider does not support Persian; request English to avoid VALIDATION_FAILED.
+    // News source is English-only; translate headlines and summaries to Persian for display.
     val root = getJson("$NEWS/api/news?lang=en&limit=30")
     val rows = arrayAt(root, "articles", "data.articles", "data", "results")
         ?: throw IllegalStateException("ساختار پاسخ اخبار قابل‌شناسایی نیست")
@@ -183,7 +198,13 @@ private fun fetchNews(): List<Article> {
         val url = field("url", "link")
         val source = field("source", "source_name").ifBlank { "منابع خبری رمزارز" }
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
-        articles.add(Article(title, description, url, source, published))
+        val translated = translateToPersian(title + if (description.isNotBlank()) "\n\n" + description else "")
+        val translatedParts = translated.split("\n\n", limit = 2)
+        articles.add(Article(
+            translatedParts.firstOrNull()?.ifBlank { title } ?: title,
+            translatedParts.getOrNull(1)?.ifBlank { description } ?: description,
+            url, source, published
+        ))
     }
     if (articles.isEmpty()) throw IllegalStateException("منبع خبری پاسخ داد اما خبر قابل‌نمایشی برنگرداند")
     return articles.take(30)
@@ -533,6 +554,7 @@ private fun HunterScreen() {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("برای دریافت اطلاعات، تازه‌سازی را بزن.") }
     var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var expandedSummary by remember { mutableIntStateOf(-1) }
     val scope = rememberCoroutineScope()
     fun refresh() {
         if (busy) return
@@ -607,7 +629,16 @@ private fun HunterScreen() {
         }
         OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,placeholder={Text("جست‌وجو در نماد، خبر یا آدرس...")},leadingIcon={Text("⌕")})
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        val visibleLines = lines.filter { query.isBlank() || it.contains(query,ignoreCase=true) }
+        val summaryIndexes = lines.indices.filter { i ->
+            val value = lines[i].lowercase(Locale.ROOT)
+            value.contains("خبر دریافت شد") || value.contains("رویداد دریافت شد") ||
+                value.startsWith("اخبار افراد شاخص:") || value.startsWith("کل اخبار:") ||
+                value.startsWith("رویدادها:")
+        }
+        val visibleIndexes = lines.indices.filter { i ->
+            (query.isBlank() || lines[i].contains(query,ignoreCase=true)) &&
+                (summaryIndexes.isEmpty() || i in summaryIndexes || expandedSummary in summaryIndexes)
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(lines.isEmpty()) item {
                 Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
@@ -623,18 +654,28 @@ private fun HunterScreen() {
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
                 } }
             }
-            items(visibleLines) { line ->
+            items(visibleIndexes) { index ->
+                val line = lines[index]
+                val isSummary = index in summaryIndexes
+                val isExpanded = expandedSummary == index
                 val urlMatch = Regex("https?://[^\\s]+").find(line)?.value?.trimEnd('.',',',')')
-                Card(Modifier.fillMaxWidth().then(if(urlMatch!=null) Modifier.clickable {
-                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlMatch))) } catch (_: Exception) { }
-                } else Modifier)) {
+                Card(Modifier.fillMaxWidth().then(
+                    if (isSummary || urlMatch != null) Modifier.clickable {
+                        if (isSummary) expandedSummary = if (isExpanded) -1 else index
+                        else try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlMatch))) } catch (_: Exception) { }
+                    } else Modifier
+                )) {
                     Column(Modifier.padding(12.dp)) {
                         Text(line,style=MaterialTheme.typography.bodyMedium)
-                        if(urlMatch!=null) Text("برای بازکردن لینک لمس کن",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+                        if (isSummary) Text(
+                            if (isExpanded) "برای بستن جزئیات لمس کن" else "برای مشاهده فهرست کامل، لمس کن",
+                            style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary
+                        )
+                        else if(urlMatch!=null) Text("برای بازکردن لینک لمس کن",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
                     }
                 }
             }
-            if(lines.isNotEmpty() && visibleLines.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
+            if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
             tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇")[i])},label={Text(t,maxLines=1)}) }
