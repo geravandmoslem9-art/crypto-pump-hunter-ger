@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "multi-timeframe-cross-market-opportunities-v1-2026-12-24"
+BUILD_MARKER = "lbank-v3-full-tickers-and-candle-parser-v2-2026-12-24"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
@@ -141,16 +141,22 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
     for row in rows:
         try:
             if isinstance(row, dict):
+                timestamp = int(float(row.get("timestamp", row.get("ts", row.get("time", 0)))))
+                if timestamp < 1000000000000:
+                    timestamp *= 1000
                 candles.append([
-                    int(float(row["timestamp"])),
-                    float(row["open"]),
-                    float(row["high"]),
-                    float(row["low"]),
-                    float(row["close"]),
-                    float(row.get("qty", row.get("amount", 0)) or 0),
+                    timestamp,
+                    float(row.get("open", row.get("o"))),
+                    float(row.get("high", row.get("h"))),
+                    float(row.get("low", row.get("l"))),
+                    float(row.get("close", row.get("c"))),
+                    float(row.get("qty", row.get("volume", row.get("amount", row.get("v", 0)))) or 0),
                 ])
             else:
-                candles.append([int(float(row[0])), *[float(v) for v in row[1:6]]])
+                timestamp = int(float(row[0]))
+                if timestamp < 1000000000000:
+                    timestamp *= 1000
+                candles.append([timestamp, *[float(v) for v in row[1:6]]])
         except (KeyError, TypeError, ValueError, IndexError):
             continue
     candles.sort(key=lambda x: x[0])
@@ -342,14 +348,16 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
             (s, m) for s, m in markets.items()
             if m.get("swap") and m.get("quote") == "USDT" and m.get("active", True)
         ]
-        tickers = await ex.fetch_tickers()
+        ticker_timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=ticker_timeout) as ticker_session:
+            tickers = await fetch_linear_tickers(ticker_session)
         ranked = []
         for symbol, market in swaps:
-            t = tickers.get(symbol) or {}
-            turnover = num(t.get("quoteVolume"))
-            last = num(t.get("last"))
+            ticker = tickers.get(f"{market['base']}/USDT:USDT") or {}
+            turnover = num(ticker.get("quoteVolume"))
+            last = num(ticker.get("last"))
             if last > 0 and turnover >= MIN_TURNOVER_USDT:
-                ranked.append((turnover, symbol, t))
+                ranked.append((turnover, symbol, ticker))
         ranked.sort(reverse=True)
         selected = ranked[:max(5, min(SCAN_LIMIT, 100))]
         sem = asyncio.Semaphore(3)
@@ -407,36 +415,64 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
         raise HTTPException(502, f"LBank market data unavailable: {type(e).__name__}: {str(e)[:180]}")
 
 
-async def fetch_spot_tickers(session):
-    """Read public LBank spot tickers; no API key is needed for market data."""
-    url = "https://openapi.lbank.com/api/v3/market/tickers"
-    payload = {"category": "spot"}
+async def fetch_market_tickers(session, category):
+    """Read the complete public LBank V3 ticker feed for spot or linear markets."""
+    url = "https://openapi.lbank.com/api/v3/market/tickers-full"
+    payload = {"category": category}
     headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
     async with session.post(url, json=payload, headers=headers) as response:
         raw = await response.text()
         if response.status != 200:
-            raise RuntimeError(f"LBank spot ticker HTTP {response.status}: {raw[:250]}")
-    body = json.loads(raw)
+            raise RuntimeError(f"LBank {category} ticker HTTP {response.status}: {raw[:250]}")
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise RuntimeError(f"LBank {category} ticker returned non-JSON: {raw[:200]}") from err
     if not isinstance(body, dict) or str(body.get("code")) != "200":
-        raise RuntimeError(f"LBank spot ticker API error: {raw[:250]}")
+        raise RuntimeError(f"LBank {category} ticker API error: {raw[:250]}")
     data = body.get("data") or {}
     rows = data.get("list", []) if isinstance(data, dict) else data
     result = []
     for row in rows:
         try:
-            symbol = str(row.get("symbol", "")).upper()
-            normalized = symbol.replace("_", "")
-            if not normalized.endswith("USDT") or normalized == "USDT":
+            # V3 tickers-full uses compact keys; accept verbose keys for forward compatibility.
+            symbol = str(row.get("s", row.get("symbol", ""))).strip()
+            last = num(row.get("c", row.get("lastPrice", row.get("last"))))
+            turnover = num(row.get("u", row.get("turnover24", row.get("quoteVolume"))))
+            if not symbol or last <= 0 or turnover < MIN_TURNOVER_USDT:
                 continue
-            turnover = num(row.get("turnover24"))
-            last = num(row.get("lastPrice"))
-            if last > 0 and turnover >= MIN_TURNOVER_USDT:
-                result.append({"symbol": symbol, "normalized_symbol": normalized[:-4] + "/USDT",
-                               "last": last, "turnover24": turnover, "quoteVolume": turnover})
+            if category == "spot":
+                normalized = symbol.upper().replace("_", "")
+                if not normalized.endswith("USDT") or normalized == "USDT":
+                    continue
+                display = normalized[:-4] + "/USDT"
+            else:
+                normalized = symbol.upper().replace("_", "")
+                if not normalized.endswith("USDT") or normalized == "USDT":
+                    continue
+                display = normalized[:-4] + "/USDT:USDT"
+            result.append({
+                "symbol": symbol,
+                "normalized_symbol": display,
+                "last": last,
+                "turnover24": turnover,
+                "quoteVolume": turnover,
+            })
         except (AttributeError, TypeError, ValueError):
             continue
     result.sort(key=lambda x: x["turnover24"], reverse=True)
     return result
+
+
+async def fetch_spot_tickers(session):
+    """Compatibility wrapper for the complete LBank spot ticker feed."""
+    return [row for row in await fetch_market_tickers(session, "spot")]
+
+
+async def fetch_linear_tickers(session):
+    """Return all liquid LBank linear tickers keyed by normalized base/quote."""
+    rows = await fetch_market_tickers(session, "linear")
+    return {row["normalized_symbol"]: row for row in rows}
 
 
 @app.get("/api/spot/markets")
@@ -747,12 +783,12 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
             if category in ("linear", "both"):
                 ex = await get_exchange()
                 all_markets = ex.markets or {}
-                tickers = await ex.fetch_tickers()
+                tickers = await fetch_linear_tickers(session)
                 futures_rows = []
                 for ccxt_symbol, market in all_markets.items():
                     if not market.get("swap") or market.get("quote") != "USDT" or not market.get("active", True):
                         continue
-                    ticker = tickers.get(ccxt_symbol) or {}
+                    ticker = tickers.get(f"{market['base']}/USDT:USDT") or {}
                     turnover = num(ticker.get("quoteVolume"))
                     if num(ticker.get("last")) > 0 and turnover >= MIN_TURNOVER_USDT:
                         futures_rows.append((turnover, ccxt_symbol, market))
