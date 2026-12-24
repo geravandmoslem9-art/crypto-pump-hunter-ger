@@ -1,5 +1,6 @@
 
 name: Build Android APK
+# Rebuild latest main sources after market-data refresh
 
 on:
   workflow_dispatch:
