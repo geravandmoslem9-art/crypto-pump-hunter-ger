@@ -94,7 +94,7 @@ def rsi(values, period=14):
     avg_gain = sum(gains[-period:]) / period
     avg_loss = sum(losses[-period:]) / period
     if avg_loss == 0:
-        return 100.0
+        return 50.0 if avg_gain == 0 else 100.0
     rs = avg_gain / avg_loss
     return 100 - 100 / (1 + rs)
 
@@ -374,7 +374,7 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
                             fetch_lbank_ohlcv(candle_session, f"{market['base']}{market['quote']}", "linear", "1h", limit=100),
                             fetch_lbank_ohlcv(candle_session, f"{market['base']}{market['quote']}", "linear", "4h", limit=100),
                         )
-                        candle_ok = min(len(c15), len(c1h), len(c4h)) >= 60
+                        candle_ok = min(len(c15), len(c1h), len(c4h)) >= 61
                         rejection = []
                         signal = analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=rejection)
                         return {"signal": signal, "candles_ok": candle_ok, "error": None,
