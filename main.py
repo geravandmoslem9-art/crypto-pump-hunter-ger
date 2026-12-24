@@ -952,7 +952,7 @@ async def _translate_news_text_fa(value, session):
     if not text_value:
         return ""
     # Avoid unnecessary translation for text that is already predominantly Persian.
-    persian_chars = len(re.findall(r"[\\u0600-\\u06FF]", text_value))
+    persian_chars = len(re.findall(r"[\u0600-\u06FF]", text_value))
     if persian_chars >= max(3, int(len(text_value) * 0.18)):
         return text_value
     key = text_value[:1800]
@@ -993,10 +993,10 @@ async def _translate_news_items(items):
                 _translate_news_text_fa(original_title, session),
                 _translate_news_text_fa(original_description, session),
             )
-            title_is_persian = title_fa != original_title or bool(re.search(r"[\\u0600-\\u06FF]", title_fa))
+            title_is_persian = title_fa != original_title or bool(re.search(r"[\u0600-\u06FF]", title_fa))
             description_is_persian = (
                 not original_description or description_fa != original_description
-                or bool(re.search(r"[\\u0600-\\u06FF]", description_fa))
+                or bool(re.search(r"[\u0600-\u06FF]", description_fa))
             )
             return {
                 **item,
