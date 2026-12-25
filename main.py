@@ -21,7 +21,7 @@ APP_NAME = "AI Crypto Hunter - Multi-Market"
 BUILD_MARKER = "lbank-v3-persian-news-translation-v1-2026-12-24"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
-RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "2.5"))
+RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
 
 app = FastAPI(title=APP_NAME, version="1.0.0")
 app.add_middleware(
