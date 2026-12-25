@@ -90,6 +90,63 @@ private fun fetchBackendSourceLines(baseUrl: String): List<String> {
     }
 }
 
+private fun fetchBackendWhaleLines(baseUrl: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val url = "$clean/api/whales/scan?category=both&min_notional_usdt=1000&markets=20&trades_per_market=100&limit=30"
+    val root = JSONObject(http("GET", url))
+    val rows = root.optJSONArray("markets") ?: JSONArray()
+    val result = mutableListOf<String>()
+    result += "رادار جریان معاملات بزرگ LBank • بازارهای بررسی‌شده: ${root.optInt("markets_scanned")} • خطاها: ${root.optInt("market_scan_failures")}"
+    result += "آستانه معامله بزرگ: ${usd(number(root, "large_trade_threshold_usdt"))} • زمان: ${root.optString("generated_at")}"
+    for (i in 0 until rows.length()) {
+        val x = rows.optJSONObject(i) ?: continue
+        val symbol = x.optString("symbol")
+        val category = if (x.optString("category") == "spot") "اسپات" else "فیوچرز"
+        val bias = when (x.optString("flow_bias")) {
+            "buy_pressure_in_sample" -> "غلبه خرید در نمونه"
+            "sell_pressure_in_sample" -> "غلبه فروش در نمونه"
+            else -> "ترکیبی یا نمونه ناکافی"
+        }
+        val net = number(x, "large_trade_net_flow_usdt")
+        val confidence = when (x.optString("sample_confidence")) {
+            "higher_sample_size" -> "نمونه بزرگ‌تر"
+            "medium" -> "متوسط"
+            else -> "پایین"
+        }
+        result += "$symbol • $category • $bias\nخرید بزرگ: ${usd(number(x, "large_buy_volume_usdt"))} | فروش بزرگ: ${usd(number(x, "large_sell_volume_usdt"))}\nخالص نمونه: ${usd(net)} • تعداد معاملات بزرگ: ${x.optInt("large_trade_count")} • اطمینان نمونه: $confidence"
+    }
+    result += "محدودیت مهم: این‌ها معاملات بزرگِ قابل مشاهده در نمونه اخیر LBank هستند؛ کیف پول یا هویت نهنگ را شناسایی نمی‌کنند و کل بازار را پوشش نمی‌دهند. به‌تنهایی سیگنال خرید یا فروش نیستند."
+    if (rows.length() == 0) result += "در این نمونه معامله بزرگی پیدا نشد."
+    return result
+}
+
+private fun fetchBackendOnchainLines(baseUrl: String, symbol: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val asset = symbol.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+        .removeSuffix("USDT").ifBlank { "BTC" }
+    val root = JSONObject(http("GET", "$clean/api/intelligence/asset/$asset"))
+    val providers = root.optJSONObject("providers") ?: JSONObject()
+    val result = mutableListOf<String>()
+    result += "داده‌های عمومی آن‌چین • $asset • ${root.optString("generated_at")}"
+    val cm = providers.optJSONObject("coinmetrics")
+    if (cm != null && cm.optString("status") == "ok") {
+        val rows = cm.optJSONArray("data") ?: JSONArray()
+        val latest = rows.optJSONObject(0)
+        if (latest != null) {
+            result += "Coin Metrics • تاریخ داده: ${latest.optString("time")}\nقیمت ثبت‌شده: ${usd(number(latest, "PriceUSD"))} • آدرس‌های فعال روزانه: ${latest.optString("AdrActCnt", "ناموجود")}"
+        } else result += "Coin Metrics پاسخ داد اما ردیف داده‌ای نداشت."
+    } else result += "داده Coin Metrics فعلاً در دسترس نیست: ${cm?.optString("message") ?: "نامشخص"}"
+    for (name in listOf("coingecko", "coincap", "cointelegraph")) {
+        val p = providers.optJSONObject(name) ?: continue
+        val label = when(name) { "coingecko" -> "CoinGecko"; "coincap" -> "CoinCap"; else -> "Cointelegraph" }
+        result += "$label • ${when(p.optString("status")) { "ok" -> "داده دریافت شد"; "needs_api_key" -> "نیازمند کلید API"; else -> "فعلاً در دسترس نیست" }}"
+    }
+    result += "توجه: آدرس‌های فعال و قیمت، شاخص‌های فعالیت شبکه‌اند؛ به‌معنای شناسایی کیف پول نهنگ یا جهت قطعی ورود و خروج سرمایه نیستند."
+    return result
+}
+
 private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://cryptocurrency.cv"
 private const val WHALES = "https://api.blockmetric.io"
@@ -1319,21 +1376,7 @@ private fun HunterScreen() {
                             val n=fetchNews()
                             categorizedNewsLines("فوری و هشدارهای مهم", n.filter { articleMatches(it, breakingNewsTerms) })
                         }
-                        6 -> {
-                            val w=fetchWhales().sortedByDescending { it.usd }
-                            w.filter { it.usd >= 250000.0 && it.type.lowercase(Locale.US) in listOf("dex_buy","dex_sell","big_trade") }.forEach { event ->
-                                val kind = when(event.type.lowercase(Locale.US)) {
-                                    "dex_buy" -> "خرید بزرگ ثبت‌شده"
-                                    "dex_sell" -> "فروش بزرگ ثبت‌شده"
-                                    else -> "معامله بزرگ ثبت‌شده"
-                                }
-                                val faTitle = translateToPersian(event.title.ifBlank { kind })
-                                postSmartAlert(context, smartAlerts, "رویداد بزرگ بازار • ${event.asset}",
-                                    "$kind • ارزش تقریبی ${usd(event.usd)} • $faTitle • داده عمومی است و هویت نهنگ را اثبات نمی‌کند.",
-                                    "whale:${event.asset}:${event.type}:${event.usd}:${event.title}")
-                            }
-                            listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." }
-                        }
+                        6 -> fetchBackendWhaleLines(backendUrl) + fetchBackendOnchainLines(backendUrl, symbolInput)
                         7 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
