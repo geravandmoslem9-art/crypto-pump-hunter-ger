@@ -815,6 +815,52 @@ private fun paperPortfolioLines(context: Context): List<String> {
     return lines
 }
 
+
+private fun runStrategyBacktest(apiBaseUrl: String, symbolInput: String, category: String, timeframe: String, limit: Int): List<String> {
+    val base = apiBaseUrl.trim().trimEnd('/')
+    if (!base.startsWith("https://")) throw IllegalArgumentException("آدرس سرور باید با https:// شروع شود.")
+    val raw = symbolInput.trim().uppercase(Locale.US)
+    if (raw.isBlank()) throw IllegalArgumentException("نماد ارز را وارد کن؛ مثل BTC یا BTCUSDT.")
+    val symbol = if (category == "spot") {
+        val normalized = raw.replace("/", "_").replace("-", "_")
+        if (normalized.contains("_")) normalized.lowercase(Locale.US)
+        else {
+            val quote = quoteCoinFromSymbol(raw) ?: "USDT"
+            raw.removeSuffix(quote).lowercase(Locale.US) + "_" + quote.lowercase(Locale.US)
+        }
+    } else compactSymbol(raw)
+    val request = JSONObject().put("symbol", symbol).put("category", category)
+        .put("timeframe", timeframe).put("risk_usdt", PAPER_RISK_USD).put("limit", limit)
+        .put("fee_rate", PAPER_FEE_RATE).put("slippage_rate", PAPER_SLIPPAGE)
+    val result = JSONObject(http("POST", "$base/api/backtest/strategy", request))
+    if (result.optString("execution") != "paper_only_no_orders_sent") throw IllegalStateException("پاسخ سرور اجرای صرفاً آزمایشی را تأیید نکرد.")
+    val stats = result.optJSONObject("stats") ?: throw IllegalStateException("بخش آمار در پاسخ سرور وجود ندارد.")
+    val trades = result.optJSONArray("trades") ?: JSONArray()
+    val long = stats.optJSONObject("long") ?: JSONObject()
+    val short = stats.optJSONObject("short") ?: JSONObject()
+    val lines = arrayListOf(
+        "بک‌تست تاریخی LBank • ${result.optString("symbol", symbol)} • ${if (category == "linear") "فیوچرز" else "اسپات"}",
+        "تایم‌فریم: $timeframe • کندل‌های دریافت‌شده: ${result.optInt("candles_used")} • سقف داده: $limit",
+        "استراتژی: ${result.optString("strategy")}",
+        "سرمایه آغازین: ۵۰۰ دلار • بودجه ریسک هر معامله: ۱۰ دلار",
+        "تعداد معاملات: ${stats.optInt("trades")} • برد: ${stats.optInt("wins")} • باخت: ${stats.optInt("losses")}",
+        "نرخ برد: ${stats.optDouble("win_rate_percent")}٪ • سود/زیان خالص: ${fmt(number(stats, "net_pnl_usdt"))} USDT",
+        "سرمایه نهایی: ${fmt(number(stats, "final_equity_usdt"))} USDT • امید ریاضی: ${fmt(number(stats, "expectancy_usdt"))} USDT",
+        "Profit Factor: ${stats.opt("profit_factor")} • حداکثر افت سرمایه: ${stats.optDouble("max_drawdown_percent")}٪",
+        "لانگ: ${long.optInt("trades")} معامله • ${fmt(number(long, "net_pnl_usdt"))} USDT",
+        "شورت: ${short.optInt("trades")} معامله • ${fmt(number(short, "net_pnl_usdt"))} USDT",
+        "بازه داده: ${result.optString("period_start_ms")} تا ${result.optString("period_end_ms")} • ${result.optString("generated_at")}",
+        "اجرای صرفاً آزمایشی؛ هیچ سفارش واقعی ارسال نشده است."
+    )
+    for (i in 0 until minOf(trades.length(), 40)) {
+        val t = trades.optJSONObject(i) ?: continue
+        lines.add("${t.optString("symbol")} • ${t.optString("direction")} • ورود ${fmt(number(t, "entry_price"))} • حد ضرر ${fmt(number(t, "stop_loss"))} • خروج ${t.optString("exit_reason")} • خالص ${fmt(number(t, "net_pnl_usdt"))} USDT • ${t.optDouble("r_multiple")}R")
+    }
+    val limitations = result.optJSONArray("limitations")
+    if (limitations != null) for (i in 0 until limitations.length()) lines.add("محدودیت: ${limitations.optString(i)}")
+    return lines
+}
+
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
 
 private fun marketLines(category: String): List<String> {
@@ -1040,7 +1086,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1048,6 +1094,11 @@ private fun HunterScreen() {
     var query by remember { mutableStateOf("") }
     var symbolInput by remember { mutableStateOf("BTC") }
     var manualCategory by remember { mutableStateOf("linear") }
+    var backtestApiUrl by remember { mutableStateOf(context.getSharedPreferences("backtest_settings", Context.MODE_PRIVATE).getString("api_url", "") ?: "") }
+    var backtestSymbol by remember { mutableStateOf("BTC") }
+    var backtestCategory by remember { mutableStateOf("linear") }
+    var backtestTimeframe by remember { mutableStateOf("4h") }
+    var backtestLimit by remember { mutableIntStateOf(1000) }
     var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
@@ -1118,6 +1169,7 @@ private fun HunterScreen() {
                         7 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
+                        11 -> runStrategyBacktest(backtestApiUrl, backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
@@ -1168,6 +1220,31 @@ private fun HunterScreen() {
                 FilterChip(selected = manualCategory == "spot", onClick = { manualCategory = "spot" }, label = { Text("اسپات") })
                 Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy) { Text("تحلیل همین ارز") }
             }
+        }
+        if (tab == 11) {
+            OutlinedTextField(value = backtestApiUrl,
+                onValueChange = { backtestApiUrl = it; context.getSharedPreferences("backtest_settings", Context.MODE_PRIVATE).edit().putString("api_url", it).apply() },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
+                label = { Text("آدرس سرور بک‌تست (HTTPS)") }, placeholder = { Text("https://your-api-domain.example") })
+            OutlinedTextField(value = backtestSymbol, onValueChange = { backtestSymbol = it.uppercase(Locale.US) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
+                label = { Text("نماد ارز؛ مثل BTC یا ETHUSDT") })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = backtestCategory == "linear", onClick = { backtestCategory = "linear" }, label = { Text("فیوچرز") })
+                FilterChip(selected = backtestCategory == "spot", onClick = { backtestCategory = "spot" }, label = { Text("اسپات") })
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = backtestTimeframe == "1h", onClick = { backtestTimeframe = "1h" }, label = { Text("۱ ساعت") })
+                FilterChip(selected = backtestTimeframe == "4h", onClick = { backtestTimeframe = "4h" }, label = { Text("۴ ساعت") })
+                listOf(250, 500, 1000).forEach { count ->
+                    FilterChip(selected = backtestLimit == count, onClick = { backtestLimit = count }, label = { Text("$count کندل") })
+                }
+            }
+            Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text(if (busy) "در حال اجرای بک‌تست..." else "اجرای بک‌تست تاریخی")
+            }
+            Text("ریسک هر معامله ۱۰ دلار • کارمزد و اسلیپیج لحاظ می‌شود • فقط داده تاریخی LBank • بدون سفارش واقعی",
+                Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
         }
         Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) { Text(status,style=MaterialTheme.typography.bodySmall); Text("آخرین دریافت: $lastUpdated",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary) }
@@ -1252,8 +1329,8 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,2,6,9,10).forEach { i ->
-                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕")[i])},label={Text(tabs[i],maxLines=1)})
+            listOf(0,1,2,6,9,10,11).forEach { i ->
+                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕","▤","▥")[i])},label={Text(tabs[i],maxLines=1)})
             }
         }
     }
