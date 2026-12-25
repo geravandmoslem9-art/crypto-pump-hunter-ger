@@ -43,8 +43,8 @@ def _validate_rows(rows: list[list[float]], label: str) -> list[list[float]]:
         values = [float(x) for x in row[:6]]
         if all(isfinite(x) for x in values) and values[0] > 0 and values[1] > 0:
             cleaned.append(values)
-    if len(cleaned) < 100:
-        raise ValueError(f"at least 100 valid {label} candles are required")
+    if len(cleaned) < 60:
+        raise ValueError(f"at least 60 valid {label} candles are required")
     if len({int(x[0]) for x in cleaned}) != len(cleaned):
         dedup = {int(x[0]): x for x in cleaned}
         cleaned = [dedup[k] for k in sorted(dedup)]
