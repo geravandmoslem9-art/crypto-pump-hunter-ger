@@ -3,6 +3,8 @@ import aiohttp
 import json
 import os
 import re
+import sqlite3
+import uuid
 import time
 from math import isfinite
 import html
@@ -27,6 +29,11 @@ BUILD_MARKER = "lbank-v3-scan-cache-performance-v1-2026-12-25"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
+PAPER_DB_PATH = os.getenv("PAPER_DB_PATH", "/data/paper_trading.db")
+PAPER_INITIAL_EQUITY = 500.0
+PAPER_FEE_RATE = 0.0006
+PAPER_SLIPPAGE_RATE = 0.0005
+PAPER_MAX_OPEN_POSITIONS = 2
 
 app = FastAPI(title=APP_NAME, version="1.0.0")
 app.add_middleware(
@@ -587,7 +594,185 @@ async def config():
         "execution": "signals_only",
         "paper_replay": "/api/backtest/replay",
         "paper_execution_enabled": False,
+        "paper_account": "/api/paper/account",
+        "paper_sync": "/api/paper/sync",
+        "paper_storage": "railway_persistent_volume_sqlite",
     }
+
+
+
+class PaperSyncRequest(BaseModel):
+    account_id: str
+    trades: list[dict[str, Any]]
+
+
+def _paper_db():
+    directory = os.path.dirname(PAPER_DB_PATH)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    conn = sqlite3.connect(PAPER_DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS paper_trades (
+            account_id TEXT NOT NULL,
+            trade_id TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (account_id, trade_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_paper_trades_account ON paper_trades(account_id, updated_at)")
+    return conn
+
+
+def _paper_account_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError) as err:
+        raise HTTPException(400, "account_id must be a valid UUID") from err
+
+
+def _paper_account_payload(account_id: str) -> dict[str, Any]:
+    try:
+        with _paper_db() as conn:
+            rows = conn.execute(
+                "SELECT payload FROM paper_trades WHERE account_id=? ORDER BY updated_at ASC",
+                (account_id,)
+            ).fetchall()
+    except Exception as err:
+        raise HTTPException(503, f"Paper ledger storage unavailable: {type(err).__name__}") from err
+
+    trades = []
+    for row in rows:
+        try:
+            item = json.loads(row["payload"])
+            if isinstance(item, dict):
+                trades.append(item)
+        except (TypeError, json.JSONDecodeError):
+            continue
+
+    closed, opened = [], []
+    for trade in trades:
+        status = str(trade.get("status", "OPEN")).upper()
+        side = str(trade.get("side", "")).upper()
+        try:
+            entry = float(trade.get("entry", 0))
+            remaining = max(0.0, float(trade.get("remaining", 0)))
+            last_price = float(trade.get("lastPrice", entry))
+            gross = float(trade.get("gross", 0))
+            fees = float(trade.get("fees", 0))
+            if side not in {"LONG", "SHORT"} or not all(isfinite(x) for x in (entry, remaining, last_price, gross, fees)):
+                continue
+            entry_fill = entry * (1 + PAPER_SLIPPAGE_RATE if side == "LONG" else 1 - PAPER_SLIPPAGE_RATE)
+            if status == "OPEN":
+                exit_fill = last_price * (1 - PAPER_SLIPPAGE_RATE if side == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                unrealized_gross = ((exit_fill - entry_fill) if side == "LONG" else (entry_fill - exit_fill)) * remaining
+                estimated_exit_fee = exit_fill * remaining * PAPER_FEE_RATE
+                net = gross + unrealized_gross - fees - estimated_exit_fee
+                opened.append(trade)
+            elif status == "CLOSED":
+                net = gross - fees
+                closed.append((trade, net))
+            else:
+                continue
+            trade["_server_net_pnl_usdt"] = round(net, 8)
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+    closed_values = [value for _, value in closed]
+    wins = [value for value in closed_values if value > 0]
+    losses = [value for value in closed_values if value < 0]
+    realized = sum(closed_values)
+    unrealized = sum(float(t.get("_server_net_pnl_usdt", 0)) for t in opened)
+    gross_profit, gross_loss = sum(wins), abs(sum(losses))
+    equity = PAPER_INITIAL_EQUITY + realized + unrealized
+    peak = PAPER_INITIAL_EQUITY
+    curve = PAPER_INITIAL_EQUITY
+    max_dd = 0.0
+    for _, pnl in sorted(closed, key=lambda pair: int(pair[0].get("createdAt", 0))):
+        curve += pnl
+        peak = max(peak, curve)
+        if peak > 0:
+            max_dd = max(max_dd, (peak - curve) / peak * 100)
+    for trade in trades:
+        trade.pop("_server_net_pnl_usdt", None)
+    return {
+        "ok": True,
+        "account_id": account_id,
+        "storage": "railway_persistent_volume_sqlite",
+        "initial_equity_usdt": PAPER_INITIAL_EQUITY,
+        "equity_usdt": round(equity, 4),
+        "realized_pnl_usdt": round(realized, 8),
+        "unrealized_pnl_usdt": round(unrealized, 8),
+        "total_pnl_usdt": round(realized + unrealized, 8),
+        "return_percent": round((realized + unrealized) / PAPER_INITIAL_EQUITY * 100, 4),
+        "open_trades": len(opened),
+        "closed_trades": len(closed),
+        "total_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate_percent": round(len(wins) / len(closed) * 100, 2) if closed else 0.0,
+        "profit_factor": round(gross_profit / gross_loss, 6) if gross_loss else (None if not gross_profit else "infinite"),
+        "max_drawdown_percent": round(max_dd, 4),
+        "max_open_positions": PAPER_MAX_OPEN_POSITIONS,
+        "fee_rate_each_side": PAPER_FEE_RATE,
+        "slippage_rate_each_side": PAPER_SLIPPAGE_RATE,
+        "trades": trades,
+        "execution": "paper_only_no_orders_sent",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/api/paper/sync")
+async def sync_paper_ledger(request: PaperSyncRequest):
+    """Merge a device's local virtual-trade ledger into durable Railway SQLite storage."""
+    account_id = _paper_account_id(request.account_id)
+    if len(request.trades) > 1000:
+        raise HTTPException(400, "at most 1000 trades may be synced at once")
+    now = datetime.now(timezone.utc).isoformat()
+    prepared = []
+    seen = set()
+    for item in request.trades:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "each trade must be an object")
+        trade_id = str(item.get("id", "")).strip()
+        if not trade_id or len(trade_id) > 180 or trade_id in seen:
+            raise HTTPException(400, "trade ids must be unique, non-empty strings")
+        seen.add(trade_id)
+        side = str(item.get("side", "")).upper()
+        category = str(item.get("category", "")).lower()
+        status = str(item.get("status", "OPEN")).upper()
+        if side not in {"LONG", "SHORT"} or category not in {"spot", "linear"} or status not in {"OPEN", "CLOSED"}:
+            raise HTTPException(400, "invalid trade side, category or status")
+        try:
+            numeric = [float(item.get(k, 0)) for k in ("entry", "stop", "tp1", "tp2", "quantity", "remaining", "gross", "fees", "lastPrice")]
+            if not all(isfinite(v) for v in numeric) or numeric[0] <= 0 or numeric[4] < 0 or numeric[5] < 0:
+                raise ValueError("invalid numeric trade fields")
+        except (TypeError, ValueError, OverflowError) as err:
+            raise HTTPException(400, "trade contains invalid numeric fields") from err
+        prepared.append((account_id, trade_id, json.dumps(item, ensure_ascii=False, allow_nan=False), now))
+
+    try:
+        with _paper_db() as conn:
+            conn.executemany("""
+                INSERT INTO paper_trades(account_id, trade_id, payload, updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(account_id, trade_id) DO UPDATE SET
+                    payload=excluded.payload, updated_at=excluded.updated_at
+            """, prepared)
+    except Exception as err:
+        raise HTTPException(503, f"Paper ledger write failed: {type(err).__name__}") from err
+    result = _paper_account_payload(account_id)
+    result["synced_trades"] = len(prepared)
+    return result
+
+
+@app.get("/api/paper/account")
+async def paper_account(account_id: str):
+    """Read the persistent virtual-trading account for one app installation."""
+    return _paper_account_payload(_paper_account_id(account_id))
 
 
 @app.get("/api/signals")
