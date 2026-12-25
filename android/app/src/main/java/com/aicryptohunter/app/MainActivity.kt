@@ -178,7 +178,13 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
     }
     return tr.average()
 }
-private fun baseAsset(symbol: String): String = symbol.uppercase(Locale.US).removeSuffix("USDT").removeSuffix("_USDT").removeSuffix("-USDT")
+private fun lbankSymbol(symbol: String, category: String): String {
+    val compact = symbol.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+    return if (category == "spot") compact.removeSuffix("USDT").lowercase(Locale.US) + "_usdt"
+        else compact
+}
+private fun baseAsset(symbol: String): String =
+    symbol.uppercase(Locale.US).removeSuffix("-USDT").removeSuffix("_USDT").removeSuffix("USDT").trimEnd('_', '-')
 
 private fun containsPersian(value: String): Boolean =
     value.any { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF' }
@@ -454,7 +460,7 @@ private fun orderBookQuality(symbol: String, category: String): Pair<Boolean, St
     return try {
         val root = lbankPost(
             "/api/v3/market/depth",
-            JSONObject().put("category", category).put("symbol", symbol).put("depth", 5)
+            JSONObject().put("category", category).put("symbol", lbankSymbol(symbol, category)).put("depth", 5)
         )
         val book = root.optJSONObject("data") ?: throw IllegalStateException("ساختار دفتر سفارش نامعتبر")
         val bids = book.optJSONArray("bids") ?: throw IllegalStateException("عمق خرید موجود نیست")
@@ -534,7 +540,8 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
     var technicalOk = 0
     var qualifiedCount = 0
     candidates.forEach { ticker ->
-        val symbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
+        val rawSymbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
+        val symbol = lbankSymbol(rawSymbol, category)
         try {
             val confirmTimeframe = when (timeframe) {
                 "15m" -> "1h"
@@ -634,12 +641,13 @@ private fun analyzeOneAsset(raw: String, category: String, timeframe: String): L
     val ticker = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull {
         it.optString("s").ifBlank { it.optString("symbol") }.replace(Regex("[^A-Z0-9]"), "").equals(symbol, true)
     } ?: throw IllegalStateException(symbol + " در بازار انتخابی LBank پیدا نشد.")
-    val main = loadCandles(symbol, timeframe, category)
+    val marketSymbol = lbankSymbol(symbol, category)
+    val main = loadCandles(marketSymbol, timeframe, category)
     val confirmTf = if (timeframe == "15m") "1h" else if (timeframe == "1h") "4h" else "1d"
-    val confirm = loadCandles(symbol, confirmTf, category)
+    val confirm = loadCandles(marketSymbol, confirmTf, category)
     val closes = main.map { it.close }
     val e20 = ema(closes, 20); val e50 = ema(closes, 50); val strength = rsi(closes)
-    val tech = technicalSignal(symbol, main, confirm, timeframe)
+    val tech = technicalSignal(marketSymbol, main, confirm, timeframe)
     val out = ArrayList<String>()
     out.add("تحلیل اختصاصی " + symbol + " • " + (if (category == "spot") "اسپات" else "فیوچرز"))
     out.add("قیمت: " + fmt(number(ticker, "c", "last", "lastPrice", "price")) + " USDT")
