@@ -1145,38 +1145,58 @@ NEWS_TRANSLATION_CACHE_TTL = 86400
 NEWS_TRANSLATION_SEMAPHORE = asyncio.Semaphore(4)
 
 
+def _translation_chunks(value, max_chars=2400):
+    remaining = value.strip()
+    chunks = []
+    while remaining:
+        if len(remaining) <= max_chars:
+            chunks.append(remaining)
+            break
+        cut = max(remaining.rfind(". ", 0, max_chars), remaining.rfind("! ", 0, max_chars),
+                  remaining.rfind("? ", 0, max_chars), remaining.rfind(" ", 0, max_chars))
+        if cut < int(max_chars * 0.6):
+            cut = max_chars
+        chunks.append(remaining[:cut].strip())
+        remaining = remaining[cut:].strip()
+    return chunks
+
+
 async def _translate_news_text_fa(value, session):
     text_value = _clean_news_text(value)
     if not text_value:
         return ""
-    # Avoid unnecessary translation for text that is already predominantly Persian.
+    # Only skip translation when text is already predominantly Persian.
     persian_chars = len(re.findall(r"[\u0600-\u06FF]", text_value))
-    if persian_chars >= max(3, int(len(text_value) * 0.18)):
+    if persian_chars >= max(8, int(len(text_value) * 0.55)):
         return text_value
-    key = text_value[:1800]
-    cached = NEWS_TRANSLATION_CACHE.get(key)
-    now = time.time()
-    if cached and now - cached[0] < NEWS_TRANSLATION_CACHE_TTL:
-        return cached[1]
-    url = "https://translate.googleapis.com/translate_a/single"
-    try:
-        async with NEWS_TRANSLATION_SEMAPHORE:
-            async with session.get(
-                url,
-                params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": key},
-            ) as response:
-                response.raise_for_status()
-                payload = await response.json(content_type=None)
-        translated = "".join(
-            str(part[0]) for part in (payload[0] or [])
-            if isinstance(part, list) and part and part[0]
-        ).strip()
-        if translated:
-            NEWS_TRANSLATION_CACHE[key] = (now, translated)
-            return translated
-    except Exception:
-        pass
-    return text_value
+
+    async def translate_chunk(chunk):
+        cached = NEWS_TRANSLATION_CACHE.get(chunk)
+        now = time.time()
+        if cached and now - cached[0] < NEWS_TRANSLATION_CACHE_TTL:
+            return cached[1]
+        url = "https://translate.googleapis.com/translate_a/single"
+        try:
+            async with NEWS_TRANSLATION_SEMAPHORE:
+                async with session.get(
+                    url, params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": chunk}
+                ) as response:
+                    response.raise_for_status()
+                    payload = await response.json(content_type=None)
+            translated = "".join(
+                str(part[0]) for part in (payload[0] or [])
+                if isinstance(part, list) and part and part[0]
+            ).strip()
+            if translated:
+                NEWS_TRANSLATION_CACHE[chunk] = (now, translated)
+                return translated
+        except Exception:
+            pass
+        return chunk
+
+    chunks = _translation_chunks(text_value)
+    translated_chunks = await asyncio.gather(*(translate_chunk(chunk) for chunk in chunks))
+    return "\n\n".join(translated_chunks).strip()
 
 
 async def _translate_news_items(items):
