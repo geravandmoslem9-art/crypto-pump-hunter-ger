@@ -1322,7 +1322,7 @@ async def _translate_news_items(items):
                 "article_translation_status": article_status,
                 "translation_status": "translated" if translated_ok(original_title, title_fa) and translated_ok(original_summary, summary_fa) and (article_ok or not original_article) else "partial_or_unavailable",
             }
-        return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 8}) for index, item in enumerate(items)))
+        return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 2}) for index, item in enumerate(items)))
 
 
 def _parse_news_time(value):
@@ -1469,7 +1469,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
             "is_verified_fact": False,
         })
     matched.sort(key=lambda x: x["published_at"] or "", reverse=True)
-    matched = await _translate_news_items(matched)
+    translated_news = await _translate_news_items(matched[:limit])
     response = {
         "exchange": "multi_source_public_rss",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1478,7 +1478,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
         "sources_succeeded": len(NEWS_FEEDS) - len(feed_errors),
         "source_errors": feed_errors,
         "news_found": len(matched),
-        "news": matched[:limit],
+        "news": translated_news,
         "scoring_policy": {
             "maximum_context_points": 8,
             "headline_alone_never_creates_trade_signal": True,
