@@ -1123,30 +1123,46 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         .put("symbol", symbol).put("category", "linear").put("risk_usdt", 15.0)
         .put("limit_1m", 3000).put("limit_5m", 1200).put("limit_15m", 600)
         .put("folds", 3).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
-    val root = JSONObject(http("POST", "$clean/api/backtest/scalp-walk-forward", request))
-    val stats = root.optJSONObject("out_of_sample") ?: JSONObject()
+    val root = JSONObject(http("POST", "$clean/api/backtest/strategy-lab", request))
     val result = mutableListOf<String>()
-    result += "بک‌تست اسکالپ فیوچرز LBank • $symbol"
-    result += "منطق: روند ۱۵ دقیقه ← پولبک ۵ دقیقه ← شکست سه کندل در ۱ دقیقه"
-    val used = root.optJSONObject("candles_used") ?: JSONObject()
+    result += "آزمایشگاه سه استراتژی فیوچرز LBank • $symbol"
+    result += "مقایسه منصفانه: هر سه روش روی داده‌ها و سه بخش خارج از نمونه یکسان آزمایش شده‌اند."
+    val used = root.optJSONObject("strategies")?.optJSONObject("raschke_pullback")
+        ?.optJSONObject("candles_used") ?: JSONObject()
     result += "داده‌ها: ${used.optInt("1m")} کندل ۱m • ${used.optInt("5m")} کندل ۵m • ${used.optInt("15m")} کندل ۱۵m"
-    result += "نتیجه خارج از نمونه: ${stats.optInt("trades")} معامله • برد ${String.format(Locale.US, "%.2f", number(stats, "win_rate_percent"))}٪"
-    result += "سود/زیان خالص: ${String.format(Locale.US, "%+.2f", number(stats, "net_pnl_usdt"))} USDT • Profit Factor: ${String.format(Locale.US, "%.3f", number(stats, "profit_factor"))}"
-    result += "حداکثر افت سرمایه: ${String.format(Locale.US, "%.2f", number(stats, "max_drawdown_percent"))}٪ • امید ریاضی: ${String.format(Locale.US, "%+.2f", number(stats, "expectancy_usdt"))} USDT"
-    val folds = root.optJSONArray("folds") ?: JSONArray()
-    for (i in 0 until folds.length()) {
-        val fold = folds.optJSONObject(i) ?: continue
-        val fs = fold.optJSONObject("stats") ?: JSONObject()
-        result += "مرحله ${fold.optInt("fold")} • ${fold.optInt("out_of_sample_trades")} معامله • برد ${String.format(Locale.US, "%.1f", number(fs, "win_rate_percent"))}٪ • خالص ${String.format(Locale.US, "%+.2f", number(fs, "net_pnl_usdt"))} USDT"
+    val variants = listOf(
+        "raschke_pullback" to "پولبک EMA20 رشکه",
+        "donchian_breakout" to "شکست کانال دانچیان",
+        "elder_impulse" to "ایمپالس الدر",
+    )
+    for ((key, label) in variants) {
+        val variant = root.optJSONObject("strategies")?.optJSONObject(key) ?: continue
+        val stats = variant.optJSONObject("out_of_sample") ?: JSONObject()
+        val pf = stats.opt("profit_factor")
+        val pfText = when (pf) {
+            is Number -> String.format(Locale.US, "%.3f", pf.toDouble())
+            "infinite" -> "∞"
+            else -> "—"
+        }
+        result += "──────────"
+        result += label
+        result += "معاملات خارج نمونه: ${stats.optInt("trades")} • نرخ برد: ${String.format(Locale.US, "%.2f", number(stats, "win_rate_percent"))}٪"
+        result += "سود/زیان خالص: ${String.format(Locale.US, "%+.2f", number(stats, "net_pnl_usdt"))} USDT • PF: $pfText"
+        result += "افت سرمایه: ${String.format(Locale.US, "%.2f", number(stats, "max_drawdown_percent"))}٪ • امید ریاضی: ${String.format(Locale.US, "%+.3f", number(stats, "expectancy_usdt"))} USDT"
+        val folds = variant.optJSONArray("folds") ?: JSONArray()
+        for (i in 0 until folds.length()) {
+            val fold = folds.optJSONObject(i) ?: continue
+            val fs = fold.optJSONObject("stats") ?: JSONObject()
+            result += "بخش ${fold.optInt("fold")}: ${fold.optInt("out_of_sample_trades")} معامله • خالص ${String.format(Locale.US, "%+.2f", number(fs, "net_pnl_usdt"))} USDT"
+        }
     }
-    if (number(stats, "net_pnl_usdt") <= 0.0 || number(stats, "profit_factor") <= 1.0) {
-        result += "هشدار: نتیجه فعلی منفی یا فاقد برتری آماری است؛ برای معامله واقعی تأیید نشده و نباید فعال شود."
-    } else {
-        result += "نتیجه مثبت تاریخی است، نه تضمین سود؛ باید روی نمادها و بازه‌های بیشتری تکرار شود."
-    }
-    result += "ریسک اسمی هر معامله: ۱۵ USDT؛ این مقدار سقف تضمینی زیان نیست."
-    result += "کارمزد هر سمت ۰٫۰۶٪ • لغزش هر سمت ۰٫۰۵٪ • فاندینگ و اجرای زنده مدل نشده‌اند."
-    result += "اجرا: فقط شبیه‌سازی تاریخی؛ هیچ سفارشی ارسال نشده است."
+    val ranking = root.optJSONArray("ranking_by_oos_profit_factor_then_net_pnl") ?: JSONArray()
+    if (ranking.length() > 0) result += "رتبه‌بندی اولیه بر اساس PF و سود خالص: " +
+        (0 until ranking.length()).joinToString(" ← ") { ranking.optString(it) }
+    result += "شرط عبور: سود خالص مثبت، PF بالاتر از ۱٫۱۵، افت سرمایه کمتر از ۱۰٪ و حداقل ۵۰ معامله خارج از نمونه."
+    result += "کارمزد هر سمت ۰٫۰۶٪ • لغزش هر سمت ۰٫۰۵٪ • فاندینگ و کیفیت اجرای زنده مدل نشده‌اند."
+    result += "ریسک اسمی هر معامله ۱۵ USDT است؛ سقف تضمینی زیان نیست و معادل ۳٪ سرمایه آزمایشی ۵۰۰ دلاری است."
+    result += "فقط بک‌تست تاریخی؛ هیچ سفارش واقعی یا آزمایشی به حساب LBank ارسال نشده است."
     return result
 }
 
@@ -1548,7 +1564,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","اسکالپ ۱-۵-۱۵")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
