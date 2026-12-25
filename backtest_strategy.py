@@ -167,7 +167,7 @@ def run_strategy_backtest(
             if stop_hit:
                 close(remaining, active_stop)
                 exit_reason, exit_ts, last_index = (
-                    "break_even_after_tp1" if tp1_done else "stop_loss", int(bar[0]), j
+                    "entry_stop_after_tp1" if tp1_done else "stop_loss", int(bar[0]), j
                 )
                 break
 
@@ -214,7 +214,7 @@ def run_strategy_backtest(
     return {
         "symbol": symbol, "timeframe": timeframe, "candles_used": len(rows),
         "period_start_ms": int(rows[0][0]), "period_end_ms": int(rows[-1][0]),
-        "strategy": "EMA20/50 aligned and EMA20 slope; ADX>=18; RSI 52-66 LONG / 34-48 SHORT; relative volume>=1.3; next-open entry; 1.5 ATR stop; half at 1R, remainder at 2R or break-even stop; max 36 bars",
+        "strategy": "EMA20/50 aligned and EMA20 slope; ADX>=18; RSI 52-66 LONG / 34-48 SHORT; relative volume>=1.3; next-open entry; 1.5 ATR stop; half at 1R, remainder at 2R or entry-price stop; max 36 bars",
         "risk_usdt_per_trade": risk_usdt, "trades": trades, "stats": stats,
         "execution": "paper_only_no_orders_sent",
         "limitations": [
