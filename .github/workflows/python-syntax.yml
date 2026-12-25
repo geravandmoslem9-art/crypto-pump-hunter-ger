@@ -17,6 +17,6 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r requirements.txt
       - name: Compile backend and tests
-        run: python -m py_compile main.py paper_trading.py tests/test_backend.py tests/test_paper_trading.py
+        run: python -m py_compile main.py paper_trading.py backtest_strategy.py tests/test_backend.py tests/test_paper_trading.py tests/test_backtest_strategy.py
       - name: Run backend unit tests
         run: python -m unittest discover -s tests -v
