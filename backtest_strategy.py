@@ -141,6 +141,7 @@ def run_strategy_backtest(
         gross = 0.0
         fees = entry_fill * quantity * fee_rate
         tp1_done = False
+        tp2_same_candle_deferred = False
         exit_reason = "end_of_data"
         exit_ts = int(rows[-1][0])
         last_index = min(len(rows) - 1, i + max_hold_bars)
@@ -175,7 +176,6 @@ def run_strategy_backtest(
             # The candle does not reveal whether price reached TP1 before TP2;
             # requiring a later candle avoids optimistic path assumptions.
             tp1_was_done_before_bar = tp1_done
-            tp2_same_candle_deferred = False
             if not tp1_done and first_hit:
                 close(quantity * 0.5, tp1)
                 tp1_done = True
