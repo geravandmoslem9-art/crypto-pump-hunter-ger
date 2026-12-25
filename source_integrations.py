@@ -84,7 +84,10 @@ async def _coingecko(session, symbol: str):
         headers={"x-cg-demo-api-key":key},
         params={"vs_currency":"usd","symbols":symbol.lower(),"order":"market_cap_desc","per_page":20,"page":1,"sparkline":"false"},
     )
-    return {"status":"ok","provider":"CoinGecko","data":data[:10] if isinstance(data,list) else data}
+    rows = data if isinstance(data, list) else []
+    exact = [row for row in rows if str(row.get("symbol", "")).upper() == symbol.upper()]
+    return {"status":"ok","provider":"CoinGecko","data":exact[:10],
+            "match_policy":"exact_symbol_only","matches":len(exact)}
 
 async def _coincap(session, symbol: str):
     key = os.getenv("COINCAP_API_KEY")
@@ -95,7 +98,10 @@ async def _coincap(session, symbol: str):
         headers={"Authorization":f"Bearer {key}"},
         params={"search":symbol.upper(),"limit":10},
     )
-    return {"status":"ok","provider":"CoinCap","data":data.get("data",[]) if isinstance(data,dict) else data}
+    rows = data.get("data", []) if isinstance(data, dict) else []
+    exact = [row for row in rows if str(row.get("symbol", "")).upper() == symbol.upper()]
+    return {"status":"ok","provider":"CoinCap","data":exact[:10],
+            "match_policy":"exact_symbol_only","matches":len(exact)}
 
 async def _coinmetrics(session, symbol: str):
     asset = symbol.lower()
@@ -103,7 +109,7 @@ async def _coinmetrics(session, symbol: str):
         session, "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics",
         params={"assets":asset,"metrics":"PriceUSD,AdrActCnt","frequency":"1d","page_size":1},
     )
-    rows = data.get(" data", data.get("data",[])) if isinstance(data,dict) else []
+    rows = data.get("data", []) if isinstance(data,dict) else []
     return {"status":"ok","provider":"Coin Metrics Community","data":rows}
 
 async def _cointelegraph(session, symbol: str):
@@ -113,12 +119,15 @@ async def _cointelegraph(session, symbol: str):
         raw = await response.text()
     root = ET.fromstring(raw)
     token = symbol.upper()
+    aliases = {"BTC": ("BITCOIN",), "ETH": ("ETHEREUM", "ETHER")}.get(token, ())
+    import re
+    ticker_pattern = re.compile(r"(?<![A-Z0-9])" + re.escape(token) + r"(?![A-Z0-9])")
     items = []
     for item in root.findall(".//item"):
         title = item.findtext("title") or ""
         description = item.findtext("description") or ""
-        text = f"{title} {description}".upper()
-        if token in text or token in {"BTC","ETH"} and any(x in text for x in ("BITCOIN","ETHEREUM")):
+        text = (title + " " + description).upper()
+        if ticker_pattern.search(text) or any(alias in text for alias in aliases):
             items.append({
                 "title":title,"description":description[:500],
                 "url":item.findtext("link") or "",
