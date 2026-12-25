@@ -48,6 +48,48 @@ import kotlin.math.max
  * Sources: public LBank market data, Free Crypto News, Blockmetric public movements.
  * This app does NOT place orders. Signals are experimental and must be paper-tested.
  */
+
+private fun fetchBackendSourceLines(baseUrl: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val connection = (URL("$clean/api/intelligence/sources").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10000
+        readTimeout = 15000
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        val code = connection.responseCode
+        val body = (if (code in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        check(code in 200..299) { "سرور پاسخ HTTP $code داد." }
+        val root = JSONObject(body)
+        val rows = root.optJSONArray("sources") ?: JSONArray()
+        val result = mutableListOf<String>()
+        result += "منابع ثبت‌شده: ${root.optInt("total_sources")} • زمان بررسی: ${root.optString("generated_at")}"
+        result += "وضعیت‌ها از سرور خوانده شده‌اند؛ «آداپتور» به معنی تضمین دریافت زنده نیست."
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val status = row.optString("status")
+            val label = when (status) {
+                "connected" -> "کلید تنظیم‌شده"
+                "needs_api_key" -> "نیازمند کلید API"
+                "public_feed_adapter" -> "خبرخوان عمومی؛ نیازمند آزمون زنده"
+                "public_api_adapter" -> "آداپتور API عمومی؛ نیازمند آزمون زنده"
+                "legacy_or_not_standalone" -> "سرویس مستقل در دسترس نیست"
+                "internal_engine" -> "موتور تحلیل داخلی"
+                "website_reference_only" -> "فقط مرجع وب"
+                "chart_reference_no_public_market_data_api" -> "مرجع نمودار"
+                else -> "آداپتور هنوز تکمیل/تأیید نشده"
+            }
+            result += "${row.optString("name")} • $label\n${row.optString("category")} • ${row.optString("url")}"
+        }
+        return result
+    } finally {
+        connection.disconnect()
+    }
+}
+
 private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://cryptocurrency.cv"
 private const val WHALES = "https://api.blockmetric.io"
@@ -1212,7 +1254,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1226,6 +1268,7 @@ private fun HunterScreen() {
     var backtestLimit by remember { mutableIntStateOf(1000) }
     var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
+    var backendUrl by remember { mutableStateOf(context.getSharedPreferences("backend_settings", Context.MODE_PRIVATE).getString("base_url", "") ?: "") }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
     val cachedLines = remember { mutableStateMapOf<Int, List<String>>() }
     var busy by remember { mutableStateOf(false) }
@@ -1295,6 +1338,7 @@ private fun HunterScreen() {
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
+                        12 -> fetchBackendSourceLines(backendUrl)
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
@@ -1328,6 +1372,25 @@ private fun HunterScreen() {
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."},label={Text(t)}) }
+        }
+        if (tab == 12) {
+            OutlinedTextField(value=backendUrl,onValueChange={backendUrl=it},
+                modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,
+                label={Text("آدرس سرور بک‌اند (HTTPS)")},
+                placeholder={Text("https://your-api-domain.example")})
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button(onClick={
+                    context.getSharedPreferences("backend_settings",Context.MODE_PRIVATE).edit().putString("base_url",backendUrl.trim().trimEnd('/')).apply()
+                    lines=emptyList(); refresh()
+                },enabled=!busy && backendUrl.startsWith("https://")) { Text("ذخیره و بررسی منابع") }
+                OutlinedButton(onClick={
+                    backendUrl=""
+                    context.getSharedPreferences("backend_settings",Context.MODE_PRIVATE).edit().remove("base_url").apply()
+                    lines=emptyList();status="آدرس سرور پاک شد."
+                }) { Text("پاک‌کردن") }
+            }
+            Text("آدرس سرور را فقط پس از استقرار بک‌اند وارد کن. کلیدهای API نباید در اپ یا GitHub قرار بگیرند.",
+                Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
         }
         if (tab == 0 || tab == 1 || tab == 9) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=4.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -1450,7 +1513,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,2,6,9,10,11).forEach { i ->
+            listOf(0,1,2,6,9,10,11,12).forEach { i ->
                 NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕","▤","▥")[i])},label={Text(tabs[i],maxLines=1)})
             }
         }
