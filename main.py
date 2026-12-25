@@ -590,12 +590,29 @@ async def fetch_market_tickers(session, category):
                 if not normalized.endswith("USDT") or normalized == "USDT":
                     continue
                 display = normalized[:-4] + "/USDT:USDT"
+            mark_price = num(row.get("m", row.get("markPrice")))
+            index_price = num(row.get("i", row.get("indexPrice")))
+            funding_raw = row.get("f", row.get("fundingRate"))
+            funding_rate = num(funding_raw) if funding_raw not in (None, "") else None
+            funding_interval = row.get("fi", row.get("fundingRateInterval"))
+            next_funding = row.get("n", row.get("nextFundingRateTime"))
+            open_interest_raw = row.get("oi", row.get("openInterest"))
+            open_interest = num(open_interest_raw) if open_interest_raw not in (None, "") else None
+            timestamp = row.get("t", row.get("ts"))
             result.append({
                 "symbol": symbol,
                 "normalized_symbol": display,
                 "last": last,
                 "turnover24": turnover,
                 "quoteVolume": turnover,
+                "mark_price": mark_price or None,
+                "index_price": index_price or None,
+                "funding_rate": funding_rate,
+                "funding_interval_hours": int(num(funding_interval)) if funding_interval not in (None, "") else None,
+                "next_funding_time_ms": int(num(next_funding)) if next_funding not in (None, "") else None,
+                "open_interest_contracts": open_interest,
+                "open_interest_available": open_interest is not None,
+                "timestamp_ms": int(num(timestamp)) if timestamp not in (None, "") else None,
             })
         except (AttributeError, TypeError, ValueError):
             continue
@@ -1729,6 +1746,57 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
     }
     RADAR_CACHE[cache_key] = (now, response)
     return response
+
+
+@app.get("/api/derivatives/metrics")
+async def derivatives_metrics(symbol: str = "", limit: int = 25):
+    """Return verified LBank linear funding, mark/index and open-interest snapshots."""
+    if limit < 1 or limit > 100:
+        raise HTTPException(400, "limit must be between 1 and 100")
+    requested = re.sub(r"[^A-Z0-9]", "", symbol.upper())
+    if requested and not requested.endswith("USDT"):
+        requested += "USDT"
+    timeout = aiohttp.ClientTimeout(total=25)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            rows = await fetch_market_tickers(session, "linear")
+    except Exception as err:
+        return {
+            "ok": False, "status": "unavailable", "message": str(err)[:300],
+            "symbol": symbol or None, "markets": [], "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    if requested:
+        rows = [row for row in rows if row["symbol"].upper().replace("_", "") == requested]
+    rows = rows[:limit]
+    output = []
+    for row in rows:
+        rate = row.get("funding_rate")
+        oi = row.get("open_interest_contracts")
+        if rate is None:
+            funding_context = "unavailable"
+        elif rate >= 0.001:
+            funding_context = "positive_extreme_long_crowding_watch"
+        elif rate >= 0.0003:
+            funding_context = "positive_funding_longs_pay"
+        elif rate <= -0.001:
+            funding_context = "negative_extreme_short_crowding_watch"
+        elif rate <= -0.0003:
+            funding_context = "negative_funding_shorts_pay"
+        else:
+            funding_context = "near_neutral"
+        output.append({
+            **row,
+            "funding_rate_pct": round(rate * 100, 6) if rate is not None else None,
+            "funding_context": funding_context,
+            "open_interest_status": "available_snapshot" if oi is not None else "unavailable",
+        })
+    return {
+        "ok": True, "status": "ok" if output else "no_matching_liquid_market",
+        "category": "linear", "symbol": symbol or None,
+        "markets_count": len(output), "markets": output,
+        "note": "Open interest is a point-in-time contract-quantity snapshot, not a USD notional or a directional signal. Funding is per the market's stated interval.",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @app.get("/api/intelligence/sources")
