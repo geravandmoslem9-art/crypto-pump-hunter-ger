@@ -34,6 +34,10 @@ SOURCE_CATALOG = [
     {"id":"chatgpt","name":"ChatGPT analysis engine","category":"ai_analysis","url":"https://chatgpt.com/","mode":"internal"},
     {"id":"wallex","name":"Wallex research/news","category":"iranian_research","url":"https://wallex.ir/","mode":"website"},
     {"id":"coinmetrics","name":"Coin Metrics Community","category":"onchain_market","url":"https://community-api.coinmetrics.io/v4/","mode":"public_api"},
+    {"id":"coinglass","name":"CoinGlass","category":"derivatives","env":"COINGLASS_API_KEY","url":"https://www.coinglass.com/","mode":"api_key"},
+    {"id":"cryptoquant","name":"CryptoQuant","category":"exchange_flows","env":"CRYPTOQUANT_API_KEY","url":"https://cryptoquant.com/","mode":"api_key"},
+    {"id":"coindance","name":"Coin Dance","category":"bitcoin_network","url":"https://coin.dance/","mode":"website"},
+    {"id":"tradingview","name":"TradingView","category":"charts_technical","url":"https://www.tradingview.com/","mode":"chart_reference"},
 ]
 
 def source_status() -> dict[str, Any]:
