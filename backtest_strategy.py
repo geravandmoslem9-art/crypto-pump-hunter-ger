@@ -171,13 +171,19 @@ def run_strategy_backtest(
                 )
                 break
 
+            # Do not award TP2 on the same OHLC candle that first touched TP1.
+            # The candle does not reveal whether price reached TP1 before TP2;
+            # requiring a later candle avoids optimistic path assumptions.
+            tp1_was_done_before_bar = tp1_done
+            tp2_same_candle_deferred = False
             if not tp1_done and first_hit:
                 close(quantity * 0.5, tp1)
                 tp1_done = True
                 # This stop applies from the next candle; same-candle ordering is unknown.
                 active_stop = entry
+                tp2_same_candle_deferred = second_hit
 
-            if tp1_done and remaining > quantity * 1e-10 and second_hit:
+            if tp1_was_done_before_bar and remaining > quantity * 1e-10 and second_hit:
                 close(remaining, tp2)
                 exit_reason, exit_ts, last_index = "take_profit_2", int(bar[0]), j
                 break
@@ -206,7 +212,9 @@ def run_strategy_backtest(
             "fees_usdt": fees, "net_pnl_usdt": net,
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "volume_ratio": round(volume_ratio, 3), "rsi": round(strength, 2),
-            "adx": round(trend_strength, 2), "execution": "paper_only",
+            "adx": round(trend_strength, 2),
+            "tp2_same_candle_deferred": bool(tp2_same_candle_deferred),
+            "execution": "paper_only",
         })
         i = max(last_index + 1, i + 1)
 
