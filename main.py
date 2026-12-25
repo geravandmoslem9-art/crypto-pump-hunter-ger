@@ -147,9 +147,12 @@ def atr(candles, period=14):
 
 
 async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
-    """Fetch up to 5000 LBank candles by paging backward with endTime."""
+    """Fetch up to 5000 LBank candles by paging forward with startTime."""
     symbol = symbol.lower() if category == "spot" else symbol.upper()
     requested = max(1, min(int(limit), 5000))
+    interval_ms = {"1h": 60 * 60 * 1000, "4h": 4 * 60 * 60 * 1000}.get(timeframe)
+    if interval_ms is None:
+        raise ValueError(f"Unsupported candle timeframe: {timeframe}")
     cache_key = (category, symbol, timeframe, requested)
     cached = _cache_get(CANDLE_CACHE, cache_key, CANDLE_CACHE_TTL_SECONDS)
     if cached is not None:
@@ -158,18 +161,16 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
     url = "https://openapi.lbank.com/api/v3/market/kline"
     headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
     collected = {}
-    end_time = None
-    page_size = min(requested, 1000)
+    # LBank's startTime pagination is ascending. endTime may return the latest page
+    # repeatedly on some API responses, so advance from the last received candle.
+    start_time = int(time.time() * 1000) - requested * interval_ms
 
     while len(collected) < requested:
         page_limit = min(1000, requested - len(collected))
         payload = {
             "category": category, "symbol": symbol, "interval": timeframe,
-            "limit": page_limit, "type": "market",
+            "limit": page_limit, "type": "market", "startTime": start_time,
         }
-        if end_time is not None:
-            payload["endTime"] = end_time
-
         async with session.post(url, json=payload, headers=headers) as response:
             raw = await response.text()
             if response.status != 200:
@@ -207,16 +208,16 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
 
         if not page:
             break
+        page.sort(key=lambda candle: candle[0])
         for candle in page:
             collected[candle[0]] = candle
 
-        oldest = min(c[0] for c in page)
-        if end_time is not None and oldest >= end_time:
-            break
-        end_time = oldest - 1
-        if len(page) < page_limit:
-            break
-        if len(collected) >= requested:
+        newest = max(c[0] for c in page)
+        next_start = newest + interval_ms
+        if next_start <= start_time:
+            raise RuntimeError(f"LBank pagination did not advance for {symbol} {timeframe}")
+        start_time = next_start
+        if len(page) < page_limit or len(collected) >= requested:
             break
         await asyncio.sleep(0.12)
 
