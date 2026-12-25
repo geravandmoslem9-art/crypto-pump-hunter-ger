@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from paper_trading import simulate_trade, summarize_trades
-from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest
+from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -259,15 +259,21 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
 
     e20_1h, e50_1h = ema(close1h[-80:], 20), ema(close1h[-100:], 50)
     e20_4h, e50_4h = ema(close4h[-80:], 20), ema(close4h[-100:], 50)
+    e20_1h_previous = ema(close1h[-61:-1], 20)
+    e20_4h_previous = ema(close4h[-61:-1], 20)
     r = rsi(close15)
     a = atr(c15)
-    if None in (e20_1h, e50_1h, e20_4h, e50_4h, r, a) or a <= 0:
+    adx_1h = _adx(c1h[-60:])
+    if None in (e20_1h, e50_1h, e20_4h, e50_4h, e20_1h_previous,
+                e20_4h_previous, r, a) or a <= 0:
         return reject("indicator_unavailable")
+    if adx_1h < 18:
+        return reject("trend_strength_below_18")
 
     volumes = [num(x[5]) for x in c15]
     avg_vol = sum(volumes[-21:-1]) / 20
     vol_ratio = volumes[-1] / avg_vol if avg_vol > 0 else 0
-    if vol_ratio < 1.2:
+    if vol_ratio < 1.3:
         return reject("volume_not_confirmed")
 
     # Use completed candles only for swing references and breakout confirmation.
@@ -281,8 +287,12 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
     bullish_break = close > prior_high
     bearish_break = close < prior_low
 
-    trend_long = e20_1h > e50_1h and e20_4h > e50_4h and last > e20_1h
-    trend_short = e20_1h < e50_1h and e20_4h < e50_4h and last < e20_1h
+    trend_long = (e20_1h > e50_1h and e20_4h > e50_4h
+                  and e20_1h > e20_1h_previous and e20_4h > e20_4h_previous
+                  and last > e20_1h)
+    trend_short = (e20_1h < e50_1h and e20_4h < e50_4h
+                   and e20_1h < e20_1h_previous and e20_4h < e20_4h_previous
+                   and last < e20_1h)
 
     long_points = 0
     short_points = 0
@@ -291,6 +301,11 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
         long_points += 25; long_reasons.append("روند ۱ و ۴ ساعته صعودی")
     if trend_short:
         short_points += 25; short_reasons.append("روند ۱ و ۴ ساعته نزولی")
+    if adx_1h >= 18:
+        if trend_long:
+            long_points += 10; long_reasons.append(f"قدرت روند مناسب (ADX {adx_1h:.1f})")
+        elif trend_short:
+            short_points += 10; short_reasons.append(f"قدرت روند مناسب (ADX {adx_1h:.1f})")
     if bullish_sweep:
         long_points += 25; long_reasons.append("جمع‌آوری نقدینگی زیر کف قبلی")
     if bearish_sweep:
@@ -318,22 +333,22 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
     reasons = long_reasons if direction == "LONG" else short_reasons
 
     # Avoid chasing extended moves after an overbought/oversold 15m reading.
-    if direction == "LONG" and r > 68:
+    if direction == "LONG" and r > 66:
         return reject("rsi_overbought")
-    if direction == "SHORT" and r < 32:
+    if direction == "SHORT" and r < 34:
         return reject("rsi_oversold")
 
-    # Conservative filter: no signal unless score and trend/sweep evidence agree.
-    if score < 60 or not reasons:
+    # Conservative filter: require a strong score and aligned multi-timeframe trend.
+    if score < 70 or not reasons:
         return reject("score_below_60")
     if direction == "LONG" and not (trend_long or bullish_sweep):
         return reject("missing_long_confirmation")
     if direction == "SHORT" and not (trend_short or bearish_sweep):
         return reject("missing_short_confirmation")
 
-    stop_distance = max(a * 1.2, last * 0.0025)
+    stop_distance = max(a * 1.5, last * 0.003)
     stop_pct = stop_distance / last
-    if stop_pct > 0.012:
+    if stop_pct > 0.015:
         return reject("stop_distance_over_1_2_percent")
     entry = last
     stop = entry - stop_distance if direction == "LONG" else entry + stop_distance
@@ -353,6 +368,7 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
         "stop_percent": round(stop_pct * 100, 3),
         "suggested_notional_usdt": round(position_notional, 2),
         "rsi_15m": round(r, 1),
+        "adx_1h": round(adx_1h, 1),
         "volume_ratio": round(vol_ratio, 2),
         "turnover_24h_usdt": round(ticker_turnover, 2),
         "reasons": reasons,
