@@ -614,7 +614,7 @@ private fun categorizedNewsLines(label: String, articles: List<Article>): List<S
     result.add("ترجمهٔ فارسی در صورت دسترسی نمایش داده می‌شود؛ متن اصلی و پیوند منبع در هر خبر حفظ شده است. دسته‌بندی خودکار است و ممکن است نیاز به بررسی انسانی داشته باشد.")
     if (articles.isEmpty()) result.add("در خبرهای دریافت‌شده، موردی با معیارهای این دسته پیدا نشد.")
     articles.forEach { a ->
-        result.add("📰 ${a.title}\\n${a.description.take(350)}\\nمنبع: ${a.source} • ${a.published}\\nمتن اصلی: ${a.originalTitle.take(220)}\\n${a.url}")
+        result.add("📰 ${a.title}\n${a.description.take(350)}\nمنبع: ${a.source} • ${a.published}\nمتن اصلی: ${a.originalTitle.take(220)}\n${a.url}")
     }
     return result
 }
@@ -796,7 +796,9 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕")[i])},label={Text(t,maxLines=1)}) }
+            listOf(0,1,2,6,9).forEach { i ->
+                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕")[i])},label={Text(tabs[i],maxLines=1)})
+            }
         }
     }
 }
