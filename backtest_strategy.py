@@ -155,3 +155,53 @@ def run_strategy_backtest(
             "This strategy is a research baseline, not a validated profit guarantee.",
         ],
     }
+
+
+def run_walk_forward_backtest(
+    candles: list[list[float]], *, symbol: str, timeframe: str = "4h",
+    risk_usdt: float = 10.0, fee_rate: float = 0.0006,
+    slippage_rate: float = 0.0005, folds: int = 3,
+) -> dict[str, Any]:
+    """Evaluate the fixed strategy on sequential, non-overlapping out-of-sample windows."""
+    if not isinstance(folds, int) or folds < 2 or folds > 5:
+        raise ValueError("folds must be between 2 and 5")
+    minimum = 80 + folds * 20
+    if len(candles) < minimum:
+        raise ValueError(f"at least {minimum} candles are required for walk-forward")
+    rows = sorted(candles, key=lambda x: int(x[0]))
+    warmup = 80
+    test_size = (len(rows) - warmup) // folds
+    fold_reports, all_oos_trades = [], []
+    for fold_index in range(folds):
+        start = warmup + fold_index * test_size
+        end = len(rows) if fold_index == folds - 1 else warmup + (fold_index + 1) * test_size
+        report = run_strategy_backtest(
+            rows[:end], symbol=symbol, timeframe=timeframe, risk_usdt=risk_usdt,
+            fee_rate=fee_rate, slippage_rate=slippage_rate,
+        )
+        start_ts, end_ts = int(rows[start][0]), int(rows[end - 1][0])
+        oos = [trade for trade in report["trades"]
+               if int(trade["signal_time_ms"]) >= start_ts
+               and int(trade["entry_time_ms"]) <= end_ts]
+        fold_stats = summarize_trades(oos, initial_equity=500.0)
+        all_oos_trades.extend(oos)
+        fold_reports.append({
+            "fold": fold_index + 1, "warmup_candles": start,
+            "test_candles": end - start, "test_start_ms": start_ts,
+            "test_end_ms": end_ts, "out_of_sample_trades": len(oos),
+            "stats": fold_stats,
+        })
+    return {
+        "symbol": symbol, "timeframe": timeframe, "candles_used": len(rows),
+        "warmup_candles": warmup, "folds": fold_reports,
+        "out_of_sample": summarize_trades(all_oos_trades, initial_equity=500.0),
+        "trades": all_oos_trades,
+        "method": "Sequential expanding-window evaluation; each fold is simulated only through its own end; only signals formed inside the test window count.",
+        "execution": "paper_only_no_orders_sent",
+        "limitations": [
+            "Fixed-strategy out-of-sample check; no parameter optimization.",
+            "Repeat across symbols and timeframes because market regimes differ.",
+            "OHLC ambiguity, fees, slippage and data quality can change results.",
+            "No real orders or private account access are used."
+        ],
+    }
