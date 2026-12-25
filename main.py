@@ -1131,25 +1131,34 @@ async def _translate_news_items(items):
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async def translate_item(item):
             original_title = item.get("title", "")
-            original_description = item.get("description", "")
-            title_fa, description_fa = await asyncio.gather(
+            # RSS adapters store article excerpts in summary; translate that field too.
+            original_summary = item.get("summary") or item.get("description", "")
+            title_fa, summary_fa = await asyncio.gather(
                 _translate_news_text_fa(original_title, session),
-                _translate_news_text_fa(original_description, session),
+                _translate_news_text_fa(original_summary, session),
             )
-            title_is_persian = title_fa != original_title or bool(re.search(r"[\u0600-\u06FF]", title_fa))
-            description_is_persian = (
-                not original_description or description_fa != original_description
-                or bool(re.search(r"[\u0600-\u06FF]", description_fa))
+            title_is_persian = bool(title_fa) and (
+                title_fa != original_title or bool(re.search(r"[\u0600-\u06FF]", title_fa))
+            )
+            summary_is_persian = (
+                not original_summary or (
+                    bool(summary_fa) and (
+                        summary_fa != original_summary or bool(re.search(r"[\u0600-\u06FF]", summary_fa))
+                    )
+                )
             )
             return {
                 **item,
                 "title_original": original_title,
-                "description_original": original_description,
+                "summary_original": original_summary,
+                "description_original": original_summary,
                 "title": title_fa,
-                "description": description_fa,
+                "summary": summary_fa,
+                "description": summary_fa,
                 "title_fa": title_fa,
-                "description_fa": description_fa,
-                "translation_status": "translated" if title_is_persian and description_is_persian else "partial_or_unavailable",
+                "summary_fa": summary_fa,
+                "description_fa": summary_fa,
+                "translation_status": "translated" if title_is_persian and summary_is_persian else "partial_or_unavailable",
             }
         return await asyncio.gather(*(translate_item(item) for item in items))
 
@@ -1335,8 +1344,11 @@ async def attach_news_context(signals):
                 signal["news_context_score"] = impact
                 signal["combined_score"] = max(0, min(100, signal["technical_score"] + impact))
                 signal["news_headlines"] = [
-                    {"title": item.get("title"), "source": item.get("source"),
+                    {"title": item.get("title_fa") or item.get("title"),
+                     "summary": item.get("summary_fa") or item.get("summary"),
+                     "source": item.get("source"),
                      "published_at": item.get("published_at"), "url": item.get("url"),
+                     "translation_status": item.get("translation_status"),
                      "sentiment_hint": item.get("sentiment_hint")}
                     for item in entries[:3]
                 ]
