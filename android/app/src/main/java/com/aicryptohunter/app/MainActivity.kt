@@ -390,12 +390,21 @@ private fun fetchMarketInstruments(category: String): Map<String, MarketInstrume
 private fun containsPersian(value: String): Boolean =
     value.any { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF' }
 
-private fun translateToPersian(text: String): String {
-    if (text.isBlank() || containsPersian(text)) return normalizeCryptoPersian(text)
-    val source = text.take(3500)
-    val encoded = URLEncoder.encode(source, "UTF-8")
+private fun splitForTranslation(input: String, maxChars: Int = 2200): List<String> {
+    val chunks = mutableListOf<String>()
+    var remaining = input.trim()
+    while (remaining.length > maxChars) {
+        var cut = remaining.lastIndexOf(' ', maxChars)
+        if (cut < maxChars / 2) cut = maxChars
+        chunks += remaining.substring(0, cut).trim()
+        remaining = remaining.substring(cut).trim()
+    }
+    if (remaining.isNotBlank()) chunks += remaining
+    return chunks
+}
 
-    // Try Google first, then MyMemory. Never silently label English text as Persian.
+private fun translateChunkToPersian(source: String): String {
+    val encoded = URLEncoder.encode(source, "UTF-8")
     try {
         val response = JSONArray(http("GET", "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=fa&dt=t&q=$encoded"))
         val chunks = response.optJSONArray(0)
@@ -413,8 +422,19 @@ private fun translateToPersian(text: String): String {
         val translated = response.optJSONObject("responseData")?.optString("translatedText").orEmpty().trim()
         if (containsPersian(translated)) return normalizeCryptoPersian(translated)
     } catch (_: Exception) { }
+    return ""
+}
 
-    return "ترجمهٔ فارسی فعلاً در دسترس نیست؛ متن اصلی: $text"
+private fun translateToPersian(text: String): String {
+    if (text.isBlank()) return text
+    val persianChars = text.count { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF' }
+    val letters = text.count { it.isLetter() }.coerceAtLeast(1)
+    if (persianChars.toDouble() / letters > 0.35) return normalizeCryptoPersian(text)
+    return normalizeCryptoPersian(
+        splitForTranslation(text).joinToString("\n\n") { chunk ->
+            translateChunkToPersian(chunk).ifBlank { chunk }
+        }
+    )
 }
 
 private fun normalizeCryptoPersian(input: String): String {
@@ -432,7 +452,7 @@ private fun normalizeCryptoPersian(input: String): String {
 }
 
 private fun fetchNews(): List<Article> {
-    // News source is English-only; translate headlines and summaries to Persian for display.
+    // Translate the complete article text supplied by the publisher/API, not just its headline.
     val root = getJson("$NEWS/api/news?symbol=ALL&hours=72&limit=30")
     val rows = arrayAt(root, "news", "data.news", "articles", "data.articles", "data", "results")
         ?: throw IllegalStateException("ساختار پاسخ اخبار قابل‌شناسایی نیست")
@@ -446,18 +466,27 @@ private fun fetchNews(): List<Article> {
             }
             return ""
         }
-        val title = field("title_fa", "title", "headline")
-        if (title.isBlank()) continue
-        val description = field("summary_fa", "description_fa", "summary", "description", "content", "excerpt")
+
+        val rawTitle = field("title_original", "original_title", "title", "headline")
+        if (rawTitle.isBlank()) continue
+        val rawDescription = field("summary_original", "description_original", "summary", "description", "excerpt")
+        val rawArticleText = field("article_text_original", "original_article_text", "full_text", "article_text", "content_full", "body", "fullContent")
+        val title = field("title_fa", "headline_fa").ifBlank { translateToPersian(rawTitle) }
+        val description = field("summary_fa", "description_fa").ifBlank {
+            if (rawDescription.isBlank()) "" else translateToPersian(rawDescription)
+        }
+        val articleText = field("article_text_fa", "full_text_fa").ifBlank {
+            if (rawArticleText.isBlank()) "" else translateToPersian(rawArticleText)
+        }
         val url = field("url", "link")
         val source = field("source", "source_name").ifBlank { "منابع خبری رمزارز" }
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
-        val rawTitle = field("title_original", "original_title").ifBlank { title }
-        val rawDescription = field("summary_original", "description_original").ifBlank { description }
-        val articleText = field("article_text_fa", "full_text_fa", "article_text")
-        val rawArticleText = field("article_text_original", "original_article_text")
-        val translationStatus = field("article_translation_status", "translation_status")
-            .ifBlank { if (articleText.isBlank()) "summary_only" else "unknown" }
+        val translationStatus = when {
+            field("article_text_fa", "full_text_fa").isNotBlank() -> "full_text_translated_by_provider"
+            rawArticleText.isNotBlank() && containsPersian(articleText) -> "full_text_translated_on_device"
+            rawArticleText.isNotBlank() -> "full_text_translation_incomplete"
+            else -> "summary_only_no_full_article_from_publisher"
+        }
         articles.add(Article(title, description, url, source, published, rawTitle, rawDescription,
             articleText, translationStatus, rawArticleText))
     }
@@ -1509,13 +1538,62 @@ private fun HunterScreen() {
                 Button(onClick={menuExpanded=true},colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF153B4A)),shape=RoundedCornerShape(14.dp)) {
                     Text("☰  منوی اصلی  ▾",color=Color(0xFF99F6E4),fontWeight=FontWeight.Bold)
                 }
-                DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false},modifier=Modifier.background(Color(0xFF111C2E))) {
-                    Text("بازار و تحلیل",Modifier.padding(horizontal=16.dp,vertical=7.dp),color=Color(0xFF94A3B8),fontSize=11.sp)
-                    (listOf(0,1,9,14,13,11,10)+listOf(2,3,4,5,6,7,8,12)).forEach { i ->
-                        DropdownMenuItem(
-                            text={Text(sectionIcons[i]+"   "+tabs[i],color=if(tab==i) sectionColors[i] else Color(0xFFE2E8F0),fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Normal)},
-                            onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";menuExpanded=false;status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."}
-                        )
+                DropdownMenu(
+                    expanded=menuExpanded,
+                    onDismissRequest={menuExpanded=false},
+                    modifier=Modifier.background(Color(0xFF0B1424)).width(292.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal=12.dp, vertical=10.dp)) {
+                        Text("AI CRYPTO HUNTER", color=Color(0xFF2DD4BF), fontWeight=FontWeight.ExtraBold, fontSize=14.sp)
+                        Text("مرکز هوشمند بازار رمزارز", color=Color(0xFF94A3B8), fontSize=10.sp)
+                    }
+                    Divider(color=Color(0xFF263449))
+                    val menuGroups = listOf(
+                        "بازار و تحلیل" to listOf(0,1,9,14,13,11,10),
+                        "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
+                        "صرافی و منابع داده" to listOf(7,8,12)
+                    )
+                    menuGroups.forEach { group ->
+                        Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
+                        group.second.forEach { i ->
+                            DropdownMenuItem(
+                                modifier=Modifier.padding(horizontal=7.dp, vertical=2.dp),
+                                text={
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .background(if(tab==i) sectionColors[i].copy(alpha=0.16f) else Color(0xFF111C2E), RoundedCornerShape(12.dp))
+                                            .padding(horizontal=10.dp, vertical=7.dp),
+                                        verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,
+                                        horizontalArrangement=Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(Modifier.background(sectionColors[i].copy(alpha=0.20f), RoundedCornerShape(10.dp)).padding(9.dp)) {
+                                            Text(sectionIcons[i], color=sectionColors[i], fontSize=17.sp, fontWeight=FontWeight.Bold)
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(tabs[i], color=if(tab==i) sectionColors[i] else Color(0xFFE2E8F0), fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Medium, fontSize=13.sp)
+                                            Text(when(i) {
+                                                0 -> "سیگنال و قراردادهای دائمی"
+                                                1 -> "بازار نقدی و فرصت‌ها"
+                                                2,3,4,5 -> "رصد خبر و رویدادهای اثرگذار"
+                                                6 -> "جریان معاملات بزرگ"
+                                                9 -> "تحلیل اختصاصی هر ارز"
+                                                10 -> "سبد آزمایشی و مدیریت ریسک"
+                                                11 -> "آزمون راهبرد روی داده تاریخی"
+                                                13 -> "فاندینگ و موقعیت‌های باز"
+                                                14 -> "نمودار و اندیکاتورها"
+                                                else -> "داده‌ها و ابزارهای بازار"
+                                            }, color=Color(0xFF94A3B8), fontSize=9.sp)
+                                        }
+                                        if(tab==i) Text("●", color=sectionColors[i], fontSize=12.sp)
+                                    }
+                                },
+                                onClick={
+                                    tab=i; lines=cachedLines[i] ?: emptyList(); query=""; menuExpanded=false
+                                    status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."
+                                },
+                                colors=MenuDefaults.itemColors(textColor=Color.White)
+                            )
+                        }
                     }
                 }
             }
