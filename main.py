@@ -192,7 +192,7 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
         for row in rows:
             try:
                 if isinstance(row, dict):
-                    timestamp = int(float(row.get("timestamp", row.get("ts", row.get("time", 0))))
+                    timestamp = int(float(row.get("timestamp", row.get("ts", row.get("time", 0)))))
                     values = [
                         float(row.get("open", row.get("o"))),
                         float(row.get("high", row.get("h"))),
