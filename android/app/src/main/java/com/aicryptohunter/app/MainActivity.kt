@@ -19,6 +19,16 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -1360,13 +1370,13 @@ class MainActivity : ComponentActivity() {
         ensureSmartAlertChannel(this)
         val enabled = getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)
         scheduleSmartAlertMonitoring(this, enabled)
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } }
+        setContent { MaterialTheme(colorScheme = hunterColorScheme()) { HunterScreen() } }
     }
 }
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1386,11 +1396,17 @@ private fun HunterScreen() {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("برای دریافت اطلاعات، تازه‌سازی را بزن.") }
     var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var chartCandles by remember { mutableStateOf<List<Candle>>(emptyList()) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showEma20 by remember { mutableStateOf(true) }
+    var showEma50 by remember { mutableStateOf(true) }
+    var showBollinger by remember { mutableStateOf(false) }
     var expandedSummary by remember { mutableIntStateOf(-1) }
     val scope = rememberCoroutineScope()
     fun refresh() {
         if (busy) return
         scope.launch {
+            var nextChart: List<Candle>? = null
             busy = true; status = "در حال دریافت داده از منابع عمومی..."
             try {
                 lines = withContext(Dispatchers.IO) {
@@ -1438,9 +1454,16 @@ private fun HunterScreen() {
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
+                        14 -> {
+                            val raw = symbolInput.trim().uppercase(Locale.US)
+                            val normalized = if (quoteCoinFromSymbol(raw) != null) raw else raw + "USDT"
+                            nextChart = loadCandles(lbankSymbol(normalized, manualCategory), timeframe, manualCategory)
+                            listOf("نمودار زنده LBank • " + normalized + " • " + timeframe + " • " + (nextChart?.size ?: 0) + " کندل")
+                        }
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
+                if (tab == 14) chartCandles = nextChart ?: emptyList()
                 cachedLines[tab] = lines
                 lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
                 status = "به‌روزرسانی شد • "+lines.size+" مورد"
@@ -1464,13 +1487,33 @@ private fun HunterScreen() {
             }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(16.dp)) {
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥")
+    Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
+        Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
             Text("رادار چندبازاره • تحلیل و پایش، بدون سفارش خودکار",style=MaterialTheme.typography.bodySmall)
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."},label={Text(t)}) }
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp, vertical=8.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            Box {
+                Button(onClick={menuExpanded=true},colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF153B4A)),shape=RoundedCornerShape(14.dp)) {
+                    Text("☰  منوی اصلی  ▾",color=Color(0xFF99F6E4),fontWeight=FontWeight.Bold)
+                }
+                DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false},modifier=Modifier.background(Color(0xFF111C2E))) {
+                    Text("بازار و تحلیل",Modifier.padding(horizontal=16.dp,vertical=7.dp),color=Color(0xFF94A3B8),fontSize=11.sp)
+                    (listOf(0,1,9,14,13,11,10)+listOf(2,3,4,5,6,7,8,12)).forEach { i ->
+                        DropdownMenuItem(
+                            text={Text(sectionIcons[i]+"   "+tabs[i],color=if(tab==i) sectionColors[i] else Color(0xFFE2E8F0),fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Normal)},
+                            onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";menuExpanded=false;status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."}
+                        )
+                    }
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(tabs[tab],color=sectionColors[tab.coerceIn(0,14)],fontWeight=FontWeight.Bold)
+                Text("بخش انتخاب‌شده",color=Color(0xFF94A3B8),fontSize=10.sp)
+            }
+            Text(if(busy) "SYNC" else "LIVE",color=if(busy) Color(0xFFFBBF24) else Color(0xFF34D399),fontWeight=FontWeight.Bold,fontSize=10.sp)
         }
         if (tab == 12) {
             OutlinedTextField(value=backendUrl,onValueChange={backendUrl=it},
@@ -1491,14 +1534,14 @@ private fun HunterScreen() {
             Text("آدرس سرور را فقط پس از استقرار بک‌اند وارد کن. کلیدهای API نباید در اپ یا GitHub قرار بگیرند.",
                 Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
         }
-        if (tab == 0 || tab == 1 || tab == 9) {
+        if (tab == 0 || tab == 1 || tab == 9 || tab == 14) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=4.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 listOf("15m" to "۱۵ دقیقه", "1h" to "۱ ساعت", "4h" to "۴ ساعت").forEach { (value, label) ->
                     FilterChip(selected=timeframe==value,onClick={if(timeframe!=value){timeframe=value;lines=emptyList();status="تایم‌فریم تغییر کرد؛ اسکن تازه آغاز می‌شود."}},label={Text(label)})
                 }
             }
         }
-        if (tab == 9) {
+        if (tab == 9 || tab == 14) {
             OutlinedTextField(value = symbolInput, onValueChange = { symbolInput = it.uppercase(Locale.US) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
                 label = { Text("نماد ارز؛ مثل BTC، ETH یا SOLUSDT") })
@@ -1506,6 +1549,29 @@ private fun HunterScreen() {
                 FilterChip(selected = manualCategory == "linear", onClick = { manualCategory = "linear" }, label = { Text("فیوچرز") })
                 FilterChip(selected = manualCategory == "spot", onClick = { manualCategory = "spot" }, label = { Text("اسپات") })
                 Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy) { Text("تحلیل همین ارز") }
+            }
+        }
+        if (tab == 14) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=5.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                FilterChip(selected=showEma20,onClick={showEma20=!showEma20},label={Text("EMA 20")})
+                FilterChip(selected=showEma50,onClick={showEma50=!showEma50},label={Text("EMA 50")})
+                FilterChip(selected=showBollinger,onClick={showBollinger=!showBollinger},label={Text("Bollinger")})
+            }
+            if(chartCandles.isNotEmpty()) {
+                CandleChartCard(chartCandles,showEma20,showEma50,showBollinger)
+                val closes=chartCandles.map{it.close}
+                val macd=ema(closes.takeLast(60),12)-ema(closes.takeLast(60),26)
+                val avgVol=chartCandles.takeLast(21).dropLast(1).map{it.volume}.average()
+                val volRatio=if(avgVol>0) chartCandles.last().volume/avgVol else 0.0
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                    MetricTile("RSI 14",String.format(Locale.US,"%.1f",rsi(closes)),Color(0xFF22D3EE),Modifier.weight(1f))
+                    MetricTile("MACD",fmt(macd),Color(0xFFA78BFA),Modifier.weight(1f))
+                    MetricTile("VOL / AVG",String.format(Locale.US,"%.2fx",volRatio),Color(0xFFFBBF24),Modifier.weight(1f))
+                }
+            } else {
+                Card(Modifier.fillMaxWidth().padding(12.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF111C2E))) {
+                    Column(Modifier.padding(16.dp)) { Text("نمودار هنوز بارگذاری نشده",color=Color.White); Text("نماد را وارد کن و تحلیل را بزن.",color=Color(0xFF94A3B8)) }
+                }
             }
         }
         if (tab == 11) {
@@ -1613,9 +1679,74 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,2,6,9,10,11,13).forEach { i ->
-                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕","▤","▥","⌁","⇄")[i])},label={Text(tabs[i],maxLines=1)})
+            listOf(0,1,9,14,10,11,13).forEach { i ->
+                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else tabs[i],maxLines=1)})
             }
         }
     }
 }
+
+@Composable
+private fun MetricTile(label:String,value:String,tint:Color,modifier:Modifier=Modifier) {
+    Card(modifier,colors=CardDefaults.cardColors(containerColor=Color(0xFF142238)),shape=RoundedCornerShape(13.dp)) {
+        Column(Modifier.padding(10.dp)) {
+            Text(label,color=Color(0xFF94A3B8),fontSize=10.sp)
+            Text(value,color=tint,fontWeight=FontWeight.Bold,fontSize=14.sp,maxLines=1)
+        }
+    }
+}
+@Composable
+private fun CandleChartCard(candles:List<Candle>,showEma20:Boolean,showEma50:Boolean,showBollinger:Boolean) {
+    val visible=candles.takeLast(70); val closes=visible.map{it.close}
+    val e20=emaSeries(closes,20); val e50=emaSeries(closes,50)
+    val upper=closes.indices.map { i -> val w=closes.take(i+1).takeLast(20); val m=w.average(); if(w.size<2) closes[i] else m+2.0*kotlin.math.sqrt(w.map{(it-m)*(it-m)}.average()) }
+    val lower=closes.indices.map { i -> val w=closes.take(i+1).takeLast(20); val m=w.average(); if(w.size<2) closes[i] else m-2.0*kotlin.math.sqrt(w.map{(it-m)*(it-m)}.average()) }
+    Card(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=5.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF111C2E)),shape=RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                Text("PRICE ACTION",color=Color.White,fontWeight=FontWeight.Bold,fontSize=12.sp)
+                Text("LBank • OHLC",color=Color(0xFF94A3B8),fontSize=10.sp)
+            }
+            Canvas(Modifier.fillMaxWidth().height(220.dp).padding(top=8.dp)) {
+                if(visible.size<2) return@Canvas
+                val left=8f; val right=size.width-8f; val top=8f; val bottom=size.height-12f
+                val low=visible.minOf{it.low}; val high=visible.maxOf{it.high}; val span=(high-low).takeIf{it>0} ?: 1.0
+                fun py(v:Double)=bottom-(((v-low)/span).toFloat()*(bottom-top))
+                repeat(5){n -> val yy=top+(bottom-top)*n/4f; drawLine(Color(0xFF263449),Offset(left,yy),Offset(right,yy),1f)}
+                val step=(right-left)/visible.size
+                visible.forEachIndexed { i,c ->
+                    val x=left+step*(i+.5f); val rising=c.close>=c.open; val tint=if(rising) Color(0xFF22C55E) else Color(0xFFEF4444)
+                    drawLine(tint,Offset(x,py(c.high)),Offset(x,py(c.low)),1.4f)
+                    val y1=minOf(py(c.open),py(c.close)); val y2=maxOf(py(c.open),py(c.close))
+                    drawRect(tint,Offset(x-step*.29f,y1),Size(maxOf(2f,step*.58f),maxOf(2f,y2-y1)))
+                    val maxVol=visible.maxOf{it.volume}.takeIf{it>0} ?: 1.0; val vh=(c.volume/maxVol).toFloat()*20f
+                    drawRect(tint.copy(alpha=.28f),Offset(x-step*.22f,bottom-vh),Size(step*.44f,vh))
+                }
+                fun plot(values:List<Double>,tint:Color) {
+                    val p=Path(); values.forEachIndexed { i,v -> val x=left+step*(i+.5f); if(i==0)p.moveTo(x,py(v)) else p.lineTo(x,py(v)) }
+                    drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2f))
+                }
+                if(showEma20) plot(e20,Color(0xFF22D3EE))
+                if(showEma50) plot(e50,Color(0xFFFBBF24))
+                if(showBollinger) { plot(upper,Color(0xFFA78BFA)); plot(lower,Color(0xFFA78BFA)) }
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("● EMA20",color=Color(0xFF22D3EE),fontSize=10.sp)
+                Text("● EMA50",color=Color(0xFFFBBF24),fontSize=10.sp)
+                Text("● Bollinger",color=Color(0xFFA78BFA),fontSize=10.sp)
+                Text("● Volume",color=Color(0xFF22C55E),fontSize=10.sp)
+            }
+        }
+    }
+}
+private fun emaSeries(values:List<Double>,period:Int):List<Double> {
+    if(values.isEmpty()) return emptyList()
+    val alpha=2.0/(period+1.0); var current=values.first()
+    return values.mapIndexed { i,v -> if(i>0) current=v*alpha+current*(1-alpha); current }
+}
+private fun hunterColorScheme()=darkColorScheme(
+    primary=Color(0xFF2DD4BF),onPrimary=Color(0xFF042F2E),secondary=Color(0xFF60A5FA),
+    tertiary=Color(0xFFA78BFA),background=Color(0xFF080F1D),surface=Color(0xFF111C2E),
+    surfaceVariant=Color(0xFF1E293B),onBackground=Color(0xFFE5E7EB),onSurface=Color(0xFFE5E7EB),
+    outline=Color(0xFF475569)
+)
