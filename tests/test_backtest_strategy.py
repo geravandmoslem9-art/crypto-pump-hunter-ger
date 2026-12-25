@@ -1,13 +1,12 @@
 import unittest
 
-from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest
+from backtest_strategy import _adx, run_strategy_backtest, run_walk_forward_backtest
 
 
 def make_candles(count=180):
     rows = []
     price = 100.0
     for i in range(count):
-        # Deterministic rising market with periodic pullbacks and volume bursts.
         change = 0.18 if (i % 24) < 18 else -0.08
         previous = price
         price = max(10.0, price + change)
@@ -27,7 +26,12 @@ class StrategyBacktestTests(unittest.TestCase):
         self.assertIn("max_drawdown_percent", result["stats"])
         self.assertIn("long", result["stats"])
         self.assertIn("short", result["stats"])
+        self.assertTrue(all(x["execution"] == "paper_only" for x in result["trades"]))
 
+    def test_adx_is_finite_and_non_negative(self):
+        value = _adx(make_candles(100))
+        self.assertGreaterEqual(value, 0)
+        self.assertLessEqual(value, 100)
 
     def test_walk_forward_uses_only_each_fold_test_signals(self):
         result = run_walk_forward_backtest(make_candles(240), symbol="BTCUSDT", folds=3)
