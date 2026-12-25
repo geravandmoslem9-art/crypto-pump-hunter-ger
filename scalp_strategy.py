@@ -314,7 +314,7 @@ def run_scalp_walk_forward(
         report = run_scalp_backtest(
             one_prefix, five_prefix, fifteen_prefix, symbol=symbol,
             risk_usdt=risk_usdt, fee_rate=fee_rate, slippage_rate=slippage_rate,
-            start_time_ms=start_ts,
+            start_time_ms=start_ts, strategy_mode=strategy_mode,
         )
         oos = [t for t in report["trades"] if start_ts <= int(t["signal_time_ms"]) <= prefix_end]
         stats = summarize_trades(oos, initial_equity=500.0)
