@@ -1272,7 +1272,9 @@ private fun categorizedNewsLines(label: String, articles: List<Article>): List<S
     result.add("ترجمهٔ فارسی در صورت دسترسی نمایش داده می‌شود؛ متن اصلی و پیوند منبع در هر خبر حفظ شده است. دسته‌بندی خودکار است و ممکن است نیاز به بررسی انسانی داشته باشد.")
     if (articles.isEmpty()) result.add("در خبرهای دریافت‌شده، موردی با معیارهای این دسته پیدا نشد.")
     articles.forEach { a ->
-        result.add("📰 ${a.title}\n${a.description.take(350)}\nمنبع: ${a.source} • ${a.published}\nمتن اصلی: ${a.originalTitle.take(220)}\n${a.url}")
+        result.add("📰 ${a.title}\nخلاصه فارسی: ${a.description}\n" +
+            (if (a.articleText.isNotBlank()) "متن کامل فارسی:\n${a.articleText}\n" else "متن کامل از ناشر در دسترس نبود؛ فقط خلاصه منبع ترجمه شده است.\n") +
+            "وضعیت ترجمه: ${a.translationStatus}\nمنبع: ${a.source} • ${a.published}\nعنوان اصلی: ${a.originalTitle}\n${a.url}")
     }
     return result
 }
@@ -1433,7 +1435,9 @@ private fun HunterScreen() {
                             }
                             listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
                                 (if (r.articles.isNotEmpty()) listOf("📰 خبرهای دریافت‌شده (برای دیدن جزئیات، کارت «خبر دریافت شد» را لمس کن)") +
-                                    r.articles.map { a -> "📰 "+a.title+"\n"+a.description.take(500)+"\nمنبع: "+a.source+" • "+a.published+"\n"+a.url }
+                                    r.articles.map { a -> "📰 "+a.title+"\nخلاصه فارسی: "+a.description+"\n"+
+                                    (if(a.articleText.isNotBlank()) "متن کامل فارسی:\n"+a.articleText+"\n" else "متن کامل ناشر دریافت نشد؛ فقط خلاصه ترجمه شده است.\n")+
+                                    "وضعیت ترجمه: "+a.translationStatus+"\nمنبع: "+a.source+" • "+a.published+"\n"+a.url }
                                  else listOf("برای این اسکن خبر قابل‌نمایشی دریافت نشد.")) +
                                 r.signals.map { s -> s.symbol+" • "+(if(s.side=="LONG") "لانگ" else "شورت")+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nنسبت سود به زیان "+String.format(Locale.US,"%.2fR",abs(s.target1-s.entry)/abs(s.entry-s.stop))+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.decisionReason+"\n"+s.reasons.joinToString("؛ ") }
                         }
