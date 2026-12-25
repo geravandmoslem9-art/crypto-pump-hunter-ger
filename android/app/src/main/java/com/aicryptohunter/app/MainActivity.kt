@@ -450,6 +450,40 @@ private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, Lis
     return tech.copy(score = finalScore, whale = w.first, news = n.first,
         reasons = reasons + missing, completeness = completeness)
 }
+private fun orderBookQuality(symbol: String, category: String): Pair<Boolean, String> {
+    return try {
+        val root = lbankPost(
+            "/api/v3/market/depth",
+            JSONObject().put("category", category).put("symbol", symbol).put("depth", 5)
+        )
+        val book = root.optJSONObject("data") ?: throw IllegalStateException("ساختار دفتر سفارش نامعتبر")
+        val bids = book.optJSONArray("bids") ?: throw IllegalStateException("عمق خرید موجود نیست")
+        val asks = book.optJSONArray("asks") ?: throw IllegalStateException("عمق فروش موجود نیست")
+        fun level(level: Any?): Pair<Double, Double> = when (level) {
+            is JSONObject -> Pair(number(level, "price", "p"), number(level, "quantity", "qty", "q"))
+            is JSONArray -> Pair(level.optString(0).toDoubleOrNull() ?: 0.0, level.optString(1).toDoubleOrNull() ?: 0.0)
+            else -> Pair(0.0, 0.0)
+        }
+        val bidLevels = (0 until bids.length()).map { level(bids.opt(it)) }.filter { it.first > 0 && it.second > 0 }
+        val askLevels = (0 until asks.length()).map { level(asks.opt(it)) }.filter { it.first > 0 && it.second > 0 }
+        if (bidLevels.isEmpty() || askLevels.isEmpty()) throw IllegalStateException("دفتر سفارش خالی است")
+        val bestBid = bidLevels.first().first
+        val bestAsk = askLevels.first().first
+        val mid = (bestBid + bestAsk) / 2.0
+        if (mid <= 0.0 || bestAsk < bestBid) throw IllegalStateException("قیمت‌های دفتر سفارش نامعتبرند")
+        val spreadPct = ((bestAsk - bestBid) / mid) * 100.0
+        val depthUsd = (bidLevels.take(5) + askLevels.take(5)).sumOf { it.first * it.second }
+        val snapshot = book.optString("snapshotTime").toLongOrNull() ?: 0L
+        val stale = snapshot > 0L && System.currentTimeMillis() - snapshot > 15000L
+        val valid = spreadPct <= 0.20 && depthUsd >= 10000.0 && !stale
+        val detail = "اسپرد ${"%.3f".format(Locale.US, spreadPct)}٪؛ عمق پنج سطح دو سمت ${usd(depthUsd)}" +
+            if (stale) "؛ دفتر سفارش قدیمی" else ""
+        Pair(valid, if (valid) "دفتر سفارش تأیید شد: $detail" else "فیلتر نقدشوندگی رد شد: $detail")
+    } catch (e: Exception) {
+        Pair(false, "دفتر سفارش/عمق قابل‌تأیید نیست؛ سیگنال به واچ‌لیست محدود شد (${e.message ?: "خطای نامشخص"})")
+    }
+}
+
 private fun scanAll(category: String = "linear", timeframe: String = "15m"): ScanReport {
     val errors = ArrayList<String>()
     var whaleEvents: List<WhaleEvent> = emptyList()
@@ -509,21 +543,25 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
                 val w = whaleScore(asset, whaleEvents)
                 val n = newsScore(asset, articles)
                 val combined = combine(techSignal, w, n)
+                val depth = orderBookQuality(symbol, category)
+                val enriched = combined.copy(reasons = combined.reasons + depth.second)
                 val turnover = number(ticker, "u", "turnover24", "turnover")
                 val hasExternalConfirmation = (w.first ?: 0) >= 60 || (n.first ?: 0) >= 60
-                val qualified = combined.score >= MIN_SIGNAL_SCORE &&
-                    combined.technical >= 85 &&
-                    combined.volumeRatio >= 1.5 &&
+                val qualified = enriched.score >= MIN_SIGNAL_SCORE &&
+                    enriched.technical >= 85 &&
+                    enriched.volumeRatio >= 1.5 &&
                     turnover >= MIN_TURNOVER_USDT &&
-                    hasExternalConfirmation
+                    hasExternalConfirmation &&
+                    depth.first
                 if (qualified) qualifiedCount++
                 val decision = when {
-                    qualified -> "سیگنال محافظه‌کارانه؛ تأیید تکنیکال و حداقل یک منبع مستقل"
+                    qualified -> "سیگنال محافظه‌کارانه؛ تکنیکال، تأیید مستقل و دفتر سفارش تأیید شدند"
+                    !depth.first -> "فقط واچ‌لیست؛ اسپرد یا عمق دفتر سفارش قابل‌قبول/قابل‌تأیید نیست"
                     !hasExternalConfirmation -> "فقط واچ‌لیست؛ تأیید مستقل خبر یا جریان سرمایه وجود ندارد"
-                    combined.technical < 85 -> "فقط واچ‌لیست؛ قدرت تکنیکال به حد محافظه‌کارانه نرسیده"
+                    enriched.technical < 85 -> "فقط واچ‌لیست؛ قدرت تکنیکال به حد محافظه‌کارانه نرسیده"
                     else -> "فقط واچ‌لیست؛ امتیاز نهایی کمتر از ۸۵"
                 }
-                results.add(combined.copy(qualified = qualified, decisionReason = decision))
+                results.add(enriched.copy(qualified = qualified, decisionReason = decision))
             }
         } catch (e: Exception) {
             if (errors.size < 30) errors.add("$symbol: ${e.message ?: "خطای تحلیل"}")
