@@ -433,7 +433,7 @@ private fun normalizeCryptoPersian(input: String): String {
 
 private fun fetchNews(): List<Article> {
     // News source is English-only; translate headlines and summaries to Persian for display.
-    val root = getJson("$NEWS/api/news?symbol=BTC&hours=72&limit=30")
+    val root = getJson("$NEWS/api/news?symbol=ALL&hours=72&limit=30")
     val rows = arrayAt(root, "news", "data.news", "articles", "data.articles", "data", "results")
         ?: throw IllegalStateException("ساختار پاسخ اخبار قابل‌شناسایی نیست")
     val articles = ArrayList<Article>()
