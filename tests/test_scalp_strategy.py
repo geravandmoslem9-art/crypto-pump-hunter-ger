@@ -25,6 +25,12 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         self.assertEqual(result["risk_usdt_per_trade"], 15)
         self.assertIn("max_drawdown_percent", result["stats"])
         self.assertTrue(all(t["execution"] == "paper_only" for t in result["trades"]))
+        if result["trades"]:
+            for field in ("position_notional_usdt", "stop_distance_percent",
+                          "estimated_entry_fee_usdt", "estimated_stop_fee_usdt",
+                          "estimated_round_trip_slippage_usdt"):
+                self.assertIn(field, result["trades"][0])
+            self.assertGreater(result["trades"][0]["position_notional_usdt"], 0)
 
     def test_walk_forward_has_three_sequential_folds(self):
         one = candles(1500, 60_000)
@@ -36,7 +42,7 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         self.assertEqual(result["out_of_sample"]["trades"],
                          sum(x["out_of_sample_trades"] for x in result["folds"]))
 
-    def test_strategy_lab_compares_three_fixed_paper_strategies(self):
+    def test_strategy_lab_compares_four_fixed_paper_strategies(self):
         one = candles(2000, 60_000)
         five = candles(600, 300_000)
         fifteen = candles(350, 900_000)
@@ -45,7 +51,7 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         )
         self.assertEqual(
             set(result["strategies"]),
-            {"raschke_pullback", "donchian_breakout", "elder_impulse"},
+            {"adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse"},
         )
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
         for mode, strategy in result["strategies"].items():

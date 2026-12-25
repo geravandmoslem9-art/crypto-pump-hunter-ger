@@ -602,7 +602,7 @@ async def backtest_scalp_walk_forward(request: ScalpWalkForwardRequest):
 
 @app.post("/api/backtest/strategy-lab")
 async def backtest_strategy_lab(request: ScalpWalkForwardRequest):
-    """Compare three literature-inspired LBank futures strategies; no orders."""
+    """Compare four literature-inspired LBank futures strategies; no orders."""
     category = request.category.lower().strip()
     if category != "linear":
         raise HTTPException(400, "strategy lab is futures-only (linear)")

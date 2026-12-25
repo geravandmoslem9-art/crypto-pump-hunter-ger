@@ -64,7 +64,7 @@ def run_scalp_backtest(
     if (not isfinite(fee_rate) or not isfinite(slippage_rate)
             or fee_rate < 0 or slippage_rate < 0):
         raise ValueError("fee_rate and slippage_rate must be finite and non-negative")
-    allowed_modes = {"raschke_pullback", "donchian_breakout", "elder_impulse"}
+    allowed_modes = {"raschke_pullback", "donchian_breakout", "elder_impulse", "adaptive_hybrid"}
     if strategy_mode not in allowed_modes:
         raise ValueError(f"strategy_mode must be one of {sorted(allowed_modes)}")
     one = _validate_rows(candles_1m, "1m")
@@ -117,6 +117,10 @@ def run_scalp_backtest(
             trend_short = trend_short and len(hist) >= 2 and hist[-1] < hist[-2]
         if strategy_mode == "donchian_breakout" and adx15 < 20:
             trend_long = trend_short = False
+        # Adaptive hybrid: avoid low-strength chop; choose pullback or breakout
+        # from the completed 15m regime, without looking ahead.
+        if strategy_mode == "adaptive_hybrid" and adx15 < 18:
+            trend_long = trend_short = False
         if not (trend_long or trend_short):
             i += 1
             continue
@@ -143,7 +147,7 @@ def run_scalp_backtest(
                 low_band = min(x[3] for x in channel)
                 long_pullback = trend_long and pullback[4] > high_band and pullback[5] >= avg_vol * 1.5
                 short_pullback = trend_short and pullback[4] < low_band and pullback[5] >= avg_vol * 1.5
-        else:
+        elif strategy_mode == "elder_impulse":
             # Elder-style second screen: 5m Force Index crosses zero after a shallow EMA20 retest.
             force = [(h5[k][4] - h5[k-1][4]) * h5[k][5] for k in range(1, len(h5))]
             if len(force) >= 4:
@@ -155,6 +159,27 @@ def run_scalp_backtest(
                 short_pullback = (trend_short and force_prev >= 0 > force_now
                                   and pullback[2] >= ema20_5 - atr5 * 0.35
                                   and pullback[4] < ema20_5)
+        else:
+            # Hybrid regime switch: trend continuation pullback in moderate ADX;
+            # high-strength expansion uses a 20-bar Donchian breakout + volume.
+            if adx15 >= 24:
+                channel = h5[-21:-1]
+                if len(channel) == 20:
+                    avg_vol = sum(x[5] for x in channel) / 20
+                    high_band = max(x[2] for x in channel)
+                    low_band = min(x[3] for x in channel)
+                    long_pullback = (trend_long and pullback[4] > high_band
+                                     and pullback[5] >= avg_vol * 1.5)
+                    short_pullback = (trend_short and pullback[4] < low_band
+                                      and pullback[5] >= avg_vol * 1.5)
+            else:
+                # Reject chasing an already extended move; require EMA20 reclaim.
+                long_pullback = (trend_long and pullback[3] <= ema20_5 + atr5 * 0.20
+                                 and pullback[4] > ema20_5 and pullback[4] >= pullback[1]
+                                 and pullback[4] - ema20_5 <= atr5 * 1.5)
+                short_pullback = (trend_short and pullback[2] >= ema20_5 - atr5 * 0.20
+                                  and pullback[4] < ema20_5 and pullback[4] <= pullback[1]
+                                  and ema20_5 - pullback[4] <= atr5 * 1.5)
         if not (long_pullback or short_pullback):
             i += 1
             continue
@@ -196,6 +221,12 @@ def run_scalp_backtest(
             i += 1
             continue
         quantity = risk_usdt / loss_per_unit_costed
+        position_notional_usdt = entry_fill * quantity
+        estimated_entry_fee_usdt = entry_fill * quantity * fee_rate
+        estimated_stop_fee_usdt = stop_fill * quantity * fee_rate
+        estimated_round_trip_slippage_usdt = (
+            abs(entry_fill - entry) + abs(stop_fill - stop)
+        ) * quantity
         remaining = quantity
         gross = 0.0
         fees = entry_fill * quantity * fee_rate
@@ -251,15 +282,24 @@ def run_scalp_backtest(
             "signal_time_ms": signal_ts, "entry_time_ms": int(entry_bar[0]),
             "exit_time_ms": exit_ts, "entry_price": entry_fill,
             "stop_loss": stop, "take_profit_1": tp1, "take_profit_2": tp2,
-            "risk_budget_usdt": risk_usdt, "gross_pnl_usdt": gross,
-            "fees_usdt": fees, "net_pnl_usdt": net,
+            "risk_budget_usdt": risk_usdt,
+            "position_notional_usdt": round(position_notional_usdt, 4),
+            "stop_distance_percent": round(abs(entry - stop) / entry * 100, 4),
+            "estimated_entry_fee_usdt": round(estimated_entry_fee_usdt, 6),
+            "estimated_stop_fee_usdt": round(estimated_stop_fee_usdt, 6),
+            "estimated_round_trip_slippage_usdt": round(estimated_round_trip_slippage_usdt, 6),
+            "gross_pnl_usdt": gross, "fees_usdt": fees, "net_pnl_usdt": net,
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "trend_15m": "bullish" if trend_long else "bearish",
             "strategy_mode": strategy_mode,
-            "pullback_5m": ("ema20_reclaim" if strategy_mode == "raschke_pullback" else
-                            "donchian_20_breakout" if strategy_mode == "donchian_breakout" else
-                            "force_index_zero_cross"),
+            "pullback_5m": (
+                "donchian_20_breakout" if strategy_mode == "donchian_breakout"
+                or (strategy_mode == "adaptive_hybrid" and adx15 >= 24)
+                else "force_index_zero_cross" if strategy_mode == "elder_impulse"
+                else "ema20_reclaim"
+            ),
             "trigger_1m": "three_bar_breakout",
+            "setup_regime": ("donchian_expansion" if strategy_mode == "adaptive_hybrid" and adx15 >= 24 else "ema20_pullback" if strategy_mode == "adaptive_hybrid" else strategy_mode),
             "adx_15m": round(adx15, 2),
             "stop_distance_percent": round(stop_pct * 100, 4),
             "execution": "paper_only",
@@ -273,6 +313,7 @@ def run_scalp_backtest(
             "raschke_pullback": "15m trend/ADX + 5m EMA20 first pullback/reclaim + 1m breakout",
             "donchian_breakout": "15m trend/ADX>=20 + 5m 20-bar Donchian breakout with volume>=1.5x + 1m confirmation",
             "elder_impulse": "15m EMA trend + rising/falling MACD histogram + 5m Force Index zero-cross near EMA20 + 1m breakout",
+            "adaptive_hybrid": "15m trend/ADX regime gate; 5m EMA20 pullback for ADX 18-24 or 20-bar Donchian+1.5x volume for ADX>=24; 1m breakout",
         }[strategy_mode],
         "candles_used": {"1m": len(one), "5m": len(five), "15m": len(fifteen)},
         "period_start_ms": int(one[0][0]), "period_end_ms": int(one[-1][0]),
@@ -348,8 +389,8 @@ def run_strategy_lab_walk_forward(
     candles_15m: list[list[float]], *, symbol: str, risk_usdt: float = 15.0,
     fee_rate: float = 0.0006, slippage_rate: float = 0.0005, folds: int = 3,
 ) -> dict[str, Any]:
-    """Compare three literature-inspired fixed strategies on identical OOS folds."""
-    modes = ("raschke_pullback", "donchian_breakout", "elder_impulse")
+    """Compare four fixed literature-inspired strategies on identical OOS folds."""
+    modes = ("adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse")
     results = {}
     for mode in modes:
         results[mode] = run_scalp_walk_forward(
@@ -365,7 +406,7 @@ def run_strategy_lab_walk_forward(
     ranked = sorted(modes, key=rank_key, reverse=True)
     return {
         "symbol": symbol,
-        "method": "Three fixed literature-inspired variants compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
+        "method": "Four fixed literature-inspired variants compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
         "risk_usdt_per_trade": risk_usdt,
         "cost_assumptions": {"fee_rate_per_side": fee_rate, "slippage_rate_per_side": slippage_rate},
         "strategies": results,
