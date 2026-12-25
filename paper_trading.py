@@ -75,15 +75,19 @@ def simulate_trade(
     if not future:
         raise ValueError("no candles strictly after signal timestamp")
 
-    stop_fraction = abs(entry - stop) / entry
-    notional = risk_usdt / stop_fraction
-    quantity = notional / entry
     entry_fill = entry * (1 + slippage_rate if direction == "LONG" else 1 - slippage_rate)
+    stop_fill = stop * (1 - slippage_rate if direction == "LONG" else 1 + slippage_rate)
+    gross_loss_per_unit = (entry_fill - stop_fill) if direction == "LONG" else (stop_fill - entry_fill)
+    total_loss_per_unit = gross_loss_per_unit + (entry_fill + stop_fill) * fee_rate
+    if total_loss_per_unit <= 0:
+        raise ValueError("stop loss distance must exceed estimated execution costs")
+    quantity = risk_usdt / total_loss_per_unit
+    notional = quantity * entry
     remaining = quantity
     tp1_done = False
     exits: list[dict[str, Any]] = []
     total_gross = 0.0
-    total_fees = notional * fee_rate
+    total_fees = entry_fill * quantity * fee_rate
     exit_time = future[-1][0]
     exit_reason = "end_of_data"
 
