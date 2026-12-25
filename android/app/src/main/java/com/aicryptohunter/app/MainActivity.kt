@@ -515,8 +515,15 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
         .filter {
             val symbol = it.optString("s").ifBlank { it.optString("symbol") }
             val turnover = number(it, "u", "turnover24", "turnover")
+            val bid = number(it, "b", "bid1Price", "bidPrice")
+            val ask = number(it, "a", "ask1Price", "askPrice")
+            val mid = (bid + ask) / 2.0
+            val spreadPct = if (mid > 0.0 && ask >= bid) (ask - bid) / mid * 100.0 else 999.0
+            val funding = number(it, "f", "fundingRate")
             symbol.uppercase(Locale.US).endsWith("USDT") &&
-                turnover >= MIN_TURNOVER_USDT
+                turnover >= MIN_TURNOVER_USDT &&
+                spreadPct <= 0.20 &&
+                (category != "linear" || abs(funding) <= 0.0015)
         }
         .distinctBy { it.optString("s").ifBlank { it.optString("symbol") }.uppercase(Locale.US) }
         .sortedByDescending { number(it, "u", "turnover24", "turnover") }
