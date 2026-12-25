@@ -78,6 +78,7 @@ private data class ScanReport(
     val articles: List<Article>
 )
 private data class MarketContext(val ticker: JSONObject, val candles15: List<Candle>, val candles1h: List<Candle>)
+private data class MarketInstrument(val symbol: String, val baseCoin: String, val quoteCoin: String, val online: Boolean)
 
 private fun http(method: String, url: String, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): String {
     val conn = (URL(url).openConnection() as HttpURLConnection)
@@ -178,13 +179,46 @@ private fun atr(c: List<Candle>, period: Int = 14): Double {
     }
     return tr.average()
 }
-private fun lbankSymbol(symbol: String, category: String): String {
-    val compact = symbol.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
-    return if (category == "spot") compact.removeSuffix("USDT").lowercase(Locale.US) + "_usdt"
-        else compact
+private val knownQuoteCoins = listOf("USDT", "USDC", "FDUSD", "TUSD", "USDP", "DAI", "USD", "BTC", "ETH", "BNB", "EUR", "GBP", "TRY", "BRL", "AUD", "CAD", "JPY", "CHF", "RUB", "IDR", "AED", "MXN", "PLN", "UAH")
+private fun compactSymbol(symbol: String): String = symbol.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+private fun quoteCoinFromSymbol(symbol: String): String? {
+    val compact = compactSymbol(symbol)
+    return knownQuoteCoins.firstOrNull { compact.endsWith(it) && compact.length > it.length }
 }
-private fun baseAsset(symbol: String): String =
-    symbol.uppercase(Locale.US).removeSuffix("-USDT").removeSuffix("_USDT").removeSuffix("USDT").trimEnd('_', '-')
+private fun lbankSymbol(symbol: String, category: String): String {
+    if (category != "spot") return compactSymbol(symbol)
+    val normalized = symbol.trim().lowercase(Locale.US)
+    if (normalized.contains("_")) return normalized
+    val compact = compactSymbol(symbol)
+    val quote = quoteCoinFromSymbol(compact) ?: "USDT"
+    val base = compact.removeSuffix(quote)
+    return base.lowercase(Locale.US) + "_" + quote.lowercase(Locale.US)
+}
+private fun baseAsset(symbol: String): String {
+    val raw = symbol.uppercase(Locale.US).trim()
+    if (raw.contains("_")) return raw.substringBefore("_").substringBefore("-")
+    if (raw.contains("-")) return raw.substringBefore("-")
+    val compact = compactSymbol(raw)
+    val quote = quoteCoinFromSymbol(compact) ?: return compact
+    return compact.removeSuffix(quote)
+}
+private fun fetchMarketInstruments(category: String): Map<String, MarketInstrument> {
+    val rows = dataList(lbankPost("/api/v3/market/symbols", JSONObject().put("category", category)))
+    val result = LinkedHashMap<String, MarketInstrument>()
+    for (i in 0 until rows.length()) {
+        val x = rows.optJSONObject(i) ?: continue
+        val symbol = x.optString("symbol").trim()
+        val base = x.optString("baseCoin").uppercase(Locale.US).trim()
+        val quote = x.optString("quoteCoin").uppercase(Locale.US).trim()
+        if (symbol.isBlank() || base.isBlank() || quote.isBlank()) continue
+        val status = x.optString("status").lowercase(Locale.US)
+        val state = x.optString("state").toIntOrNull() ?: 1
+        val online = (status.isBlank() || status == "online") && state == 1
+        result[compactSymbol(symbol)] = MarketInstrument(symbol, base, quote, online)
+    }
+    if (result.isEmpty()) throw IllegalStateException("اطلاعات مشخصات بازار LBank برای $category دریافت نشد")
+    return result
+}
 
 private fun containsPersian(value: String): Boolean =
     value.any { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF' }
@@ -480,7 +514,8 @@ private fun orderBookQuality(symbol: String, category: String): Pair<Boolean, St
         val spreadPct = ((bestAsk - bestBid) / mid) * 100.0
         val depthUsd = (bidLevels.take(5) + askLevels.take(5)).sumOf { it.first * it.second }
         val snapshot = book.optString("snapshotTime").toLongOrNull() ?: 0L
-        val stale = snapshot > 0L && System.currentTimeMillis() - snapshot > 15000L
+        val ageMs = System.currentTimeMillis() - snapshot
+        val stale = snapshot <= 0L || ageMs < -5000L || ageMs > 15000L
         val valid = spreadPct <= 0.20 && depthUsd >= 10000.0 && !stale
         val detail = "اسپرد ${"%.3f".format(Locale.US, spreadPct)}٪؛ عمق پنج سطح دو سمت ${usd(depthUsd)}" +
             if (stale) "؛ دفتر سفارش قدیمی" else ""
@@ -514,34 +549,56 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
         "/api/v3/market/tickers-full",
         JSONObject().put("category", category)
     ))
-    // Discover the full USDT market universe; only pairs with meaningful 24h turnover
-    // proceed to candle analysis to avoid low-liquidity false positives.
-    val candidates = (0 until tickers.length())
-        .mapNotNull { tickers.optJSONObject(it) }
-        .filter {
-            val symbol = it.optString("s").ifBlank { it.optString("symbol") }
-            val turnover = number(it, "u", "turnover24", "turnover")
-            val bid = number(it, "b", "bid1Price", "bidPrice")
-            val ask = number(it, "a", "ask1Price", "askPrice")
-            val mid = (bid + ask) / 2.0
-            val spreadPct = if (mid > 0.0 && ask >= bid) (ask - bid) / mid * 100.0 else 999.0
-            val funding = number(it, "f", "fundingRate")
-            symbol.uppercase(Locale.US).endsWith("USDT") &&
-                turnover >= MIN_TURNOVER_USDT &&
-                spreadPct <= 0.20 &&
-                (category != "linear" || abs(funding) <= 0.0015)
+    // Load the exchange's canonical instrument catalogue so spot symbols retain their real quote asset.
+    val instruments = fetchMarketInstruments(category)
+    val tickers = dataList(lbankPost(
+        "/api/v3/market/tickers-full",
+        JSONObject().put("category", category)
+    ))
+    val tickerRows = (0 until tickers.length()).mapNotNull { tickers.optJSONObject(it) }
+    // Convert turnover to a common USD estimate. Stable-quoted markets use 1:1;
+    // BTC/ETH/BNB-quoted markets use the corresponding stable-quoted ticker price.
+    val quoteUsd = mutableMapOf("USDT" to 1.0, "USDC" to 1.0, "USD" to 1.0)
+    tickerRows.forEach { row ->
+        val raw = row.optString("s").ifBlank { row.optString("symbol") }
+        val instrument = instruments[compactSymbol(raw)] ?: return@forEach
+        if (instrument.quoteCoin in setOf("USDT", "USDC", "USD")) {
+            val px = number(row, "c", "lastPrice", "last", "price")
+            if (px > 0.0) quoteUsd.putIfAbsent(instrument.baseCoin, px)
         }
-        .distinctBy { it.optString("s").ifBlank { it.optString("symbol") }.uppercase(Locale.US) }
-        .sortedByDescending { number(it, "u", "turnover24", "turnover") }
+    }
+    val candidates = tickerRows.filter { row ->
+        val raw = row.optString("s").ifBlank { row.optString("symbol") }
+        val instrument = instruments[compactSymbol(raw)] ?: return@filter false
+        if (!instrument.online) return@filter false
+        val quoteRate = quoteUsd[instrument.quoteCoin] ?: return@filter false
+        val turnoverUsd = number(row, "u", "turnover24", "turnover") * quoteRate
+        val bid = number(row, "b", "bid1Price", "bidPrice")
+        val ask = number(row, "a", "ask1Price", "askPrice")
+        val mid = (bid + ask) / 2.0
+        // Some linear tickers legitimately omit bid/ask; the live depth gate below
+        // remains mandatory and is the authoritative spread/liquidity check.
+        val spreadKnown = bid > 0.0 && ask > 0.0 && mid > 0.0 && ask >= bid
+        val spreadAcceptable = !spreadKnown || ((ask - bid) / mid * 100.0 <= 0.20)
+        val fundingRaw = row.optString("f", row.optString("fundingRate")).trim()
+        val fundingKnown = fundingRaw.isNotBlank() && fundingRaw.toDoubleOrNull() != null
+        val fundingAcceptable = category != "linear" || !fundingKnown || abs(fundingRaw.toDouble()) <= 0.0015
+        turnoverUsd >= MIN_TURNOVER_USDT && spreadAcceptable && fundingAcceptable
+    }.distinctBy { compactSymbol(it.optString("s").ifBlank { it.optString("symbol") }) }
+        .sortedByDescending { row ->
+            val raw = row.optString("s").ifBlank { row.optString("symbol") }
+            val quote = instruments[compactSymbol(raw)]?.quoteCoin ?: ""
+            number(row, "u", "turnover24", "turnover") * (quoteUsd[quote] ?: 0.0)
+        }
     if (candidates.isEmpty()) {
-        throw IllegalStateException("هیچ جفت‌ارز USDT با گردش ۲۴ساعته حداقل ۲۵۰٬۰۰۰ دلار در این بازار پیدا نشد")
+        throw IllegalStateException("هیچ بازار آنلاین با گردش معادل حداقل ۲۵۰٬۰۰۰ دلار و ارز مظنه قابل‌تبدیل پیدا نشد")
     }
     val results = ArrayList<Signal>()
     var technicalOk = 0
     var qualifiedCount = 0
     candidates.forEach { ticker ->
         val rawSymbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
-        val symbol = lbankSymbol(rawSymbol, category)
+        val symbol = instruments[compactSymbol(rawSymbol)]?.symbol ?: lbankSymbol(rawSymbol, category)
         try {
             val confirmTimeframe = when (timeframe) {
                 "15m" -> "1h"
@@ -559,12 +616,13 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
                 val combined = combine(techSignal, w, n)
                 val depth = orderBookQuality(symbol, category)
                 val enriched = combined.copy(reasons = combined.reasons + depth.second)
-                val turnover = number(ticker, "u", "turnover24", "turnover")
+                val quoteCoin = instruments[compactSymbol(rawSymbol)]?.quoteCoin ?: ""
+                val turnoverUsd = number(ticker, "u", "turnover24", "turnover") * (quoteUsd[quoteCoin] ?: 0.0)
                 val hasExternalConfirmation = (w.first ?: 0) >= 60 || (n.first ?: 0) >= 60
                 val qualified = enriched.score >= MIN_SIGNAL_SCORE &&
                     enriched.technical >= 85 &&
                     enriched.volumeRatio >= 1.5 &&
-                    turnover >= MIN_TURNOVER_USDT &&
+                    turnoverUsd >= MIN_TURNOVER_USDT &&
                     hasExternalConfirmation &&
                     depth.first
                 if (qualified) qualifiedCount++
@@ -582,7 +640,8 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
         }
     }
     val marketLabel = if (category == "spot") "اسپات" else "فیوچرز"
-    val techStatus = "$marketLabel: از ${tickers.length()} جفت‌ارز دریافتی، ${candidates.size} جفت‌ارز USDT با نقدشوندگی حداقلی بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
+    val quoteCoverage = instruments.values.filter { it.online }.map { it.quoteCoin }.distinct().sorted().joinToString(", ")
+    val techStatus = "$marketLabel: از ${tickers.length()} تیکر و ${instruments.size} نماد آنلاین؛ ${candidates.size} بازار با گردش معادل حداقل ۲۵۰٬۰۰۰ دلار بررسی شد؛ $technicalOk فرصت تکنیکال اولیه. ارزهای مظنه فهرست‌شده: $quoteCoverage"
     val watchCount = results.size - qualifiedCount
     val status = "اسکن تمام شد؛ $qualifiedCount سیگنال محافظه‌کارانه و $watchCount مورد واچ‌لیست"
     return ScanReport(
@@ -636,7 +695,7 @@ private fun dexLines(): List<String> {
 private fun analyzeOneAsset(raw: String, category: String, timeframe: String): List<String> {
     val cleaned = raw.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
     if (cleaned.isBlank()) return listOf("نماد ارز را وارد کن؛ مثل BTC")
-    val symbol = if (cleaned.endsWith("USDT")) cleaned else cleaned + "USDT"
+    val symbol = if (quoteCoinFromSymbol(cleaned) != null) cleaned else cleaned + "USDT"
     val rows = dataList(lbankPost("/api/v3/market/tickers-full", JSONObject().put("category", category)))
     val ticker = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull {
         it.optString("s").ifBlank { it.optString("symbol") }.replace(Regex("[^A-Z0-9]"), "").equals(symbol, true)
