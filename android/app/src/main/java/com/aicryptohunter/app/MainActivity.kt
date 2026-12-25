@@ -1113,6 +1113,43 @@ private fun paperPortfolioLines(context: Context): List<String> {
     return lines
 }
 
+private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val raw = symbolInput.trim().uppercase(Locale.US)
+    require(raw.isNotBlank()) { "نماد ارز را وارد کن؛ مثل BTC یا ETH." }
+    val symbol = compactSymbol(raw)
+    val request = JSONObject()
+        .put("symbol", symbol).put("category", "linear").put("risk_usdt", 15.0)
+        .put("limit_1m", 3000).put("limit_5m", 1200).put("limit_15m", 600)
+        .put("folds", 3).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
+    val root = JSONObject(http("POST", "$clean/api/backtest/scalp-walk-forward", request))
+    val stats = root.optJSONObject("out_of_sample") ?: JSONObject()
+    val result = mutableListOf<String>()
+    result += "بک‌تست اسکالپ فیوچرز LBank • $symbol"
+    result += "منطق: روند ۱۵ دقیقه ← پولبک ۵ دقیقه ← شکست سه کندل در ۱ دقیقه"
+    val used = root.optJSONObject("candles_used") ?: JSONObject()
+    result += "داده‌ها: ${used.optInt("1m")} کندل ۱m • ${used.optInt("5m")} کندل ۵m • ${used.optInt("15m")} کندل ۱۵m"
+    result += "نتیجه خارج از نمونه: ${stats.optInt("trades")} معامله • برد ${String.format(Locale.US, "%.2f", number(stats, "win_rate_percent"))}٪"
+    result += "سود/زیان خالص: ${String.format(Locale.US, "%+.2f", number(stats, "net_pnl_usdt"))} USDT • Profit Factor: ${String.format(Locale.US, "%.3f", number(stats, "profit_factor"))}"
+    result += "حداکثر افت سرمایه: ${String.format(Locale.US, "%.2f", number(stats, "max_drawdown_percent"))}٪ • امید ریاضی: ${String.format(Locale.US, "%+.2f", number(stats, "expectancy_usdt"))} USDT"
+    val folds = root.optJSONArray("folds") ?: JSONArray()
+    for (i in 0 until folds.length()) {
+        val fold = folds.optJSONObject(i) ?: continue
+        val fs = fold.optJSONObject("stats") ?: JSONObject()
+        result += "مرحله ${fold.optInt("fold")} • ${fold.optInt("out_of_sample_trades")} معامله • برد ${String.format(Locale.US, "%.1f", number(fs, "win_rate_percent"))}٪ • خالص ${String.format(Locale.US, "%+.2f", number(fs, "net_pnl_usdt"))} USDT"
+    }
+    if (number(stats, "net_pnl_usdt") <= 0.0 || number(stats, "profit_factor") <= 1.0) {
+        result += "هشدار: نتیجه فعلی منفی یا فاقد برتری آماری است؛ برای معامله واقعی تأیید نشده و نباید فعال شود."
+    } else {
+        result += "نتیجه مثبت تاریخی است، نه تضمین سود؛ باید روی نمادها و بازه‌های بیشتری تکرار شود."
+    }
+    result += "ریسک اسمی هر معامله: ۱۵ USDT؛ این مقدار سقف تضمینی زیان نیست."
+    result += "کارمزد هر سمت ۰٫۰۶٪ • لغزش هر سمت ۰٫۰۵٪ • فاندینگ و اجرای زنده مدل نشده‌اند."
+    result += "اجرا: فقط شبیه‌سازی تاریخی؛ هیچ سفارشی ارسال نشده است."
+    return result
+}
+
 private fun runStrategyBacktest(symbolInput: String, category: String, timeframe: String, limit: Int): List<String> {
     val raw = symbolInput.trim().uppercase(Locale.US)
     if (raw.isBlank()) throw IllegalArgumentException("نماد ارز را وارد کن؛ مثل BTC یا ETH.")
@@ -1511,7 +1548,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","اسکالپ ۱-۵-۱۵")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1589,6 +1626,7 @@ private fun HunterScreen() {
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
+                        15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -1624,8 +1662,8 @@ private fun HunterScreen() {
             }
         }
     }
-    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF))
-    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥")
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷")
     Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
@@ -1781,6 +1819,29 @@ private fun HunterScreen() {
             Text("دریافت مستقیم کندل‌های تاریخی از LBank • محاسبات روی گوشی • ریسک هر معامله ۱۰ دلار • بدون سفارش واقعی",
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
         }
+        if (tab == 15) {
+            OutlinedTextField(value = backtestSymbol, onValueChange = { backtestSymbol = it.uppercase(Locale.US) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
+                label = { Text("نماد فیوچرز؛ مثل BTC، ETH یا SOLUSDT") })
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF142238))) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("استراتژی چندتایم‌فریمی فیوچرز", color = Color(0xFF2DD4BF), fontWeight = FontWeight.Bold)
+                    Text("۱۵ دقیقه: جهت روند و ADX", color = Color.White)
+                    Text("۵ دقیقه: پولبک و بازپس‌گیری EMA20", color = Color.White)
+                    Text("۱ دقیقه: شکست سه کندل و ورود در بازشدن کندل بعدی", color = Color.White)
+                    Text("ریسک اسمی: ۱۵ USDT • سه مرحلهٔ خارج از نمونه • کارمزد و لغزش لحاظ می‌شود",
+                        color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text(if (busy) "در حال دریافت داده و بک‌تست..." else "اجرای بک‌تست چندتایم‌فریمی")
+            }
+            Text("این بخش فقط تست تاریخی است؛ سفارش واقعی ارسال نمی‌کند. نتیجه منفی به معنی توقف استراتژی است.",
+                Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary)
+        }
         Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) { Text(status,style=MaterialTheme.typography.bodySmall); Text("آخرین دریافت: $lastUpdated",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary) }
             OutlinedButton(onClick={refresh()},enabled=!busy){Text(if(busy) "دریافت..." else "تازه‌سازی")}
@@ -1838,6 +1899,7 @@ private fun HunterScreen() {
                         7 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
                         8 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
                         10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
+                        15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
@@ -1867,7 +1929,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,9,14,10,11,13).forEach { i ->
+            listOf(0,1,9,14,10,11,13,15).forEach { i ->
                 NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else tabs[i],maxLines=1)})
             }
         }
