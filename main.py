@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest
+from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
 BUILD_MARKER = "lbank-v3-persian-news-translation-v1-2026-12-24"
@@ -1712,6 +1713,21 @@ async def market_news_radar(hours: int = 24, limit: int = 50):
     }
     RADAR_CACHE[cache_key] = (now, response)
     return response
+
+
+@app.get("/api/intelligence/sources")
+async def intelligence_sources():
+    """Report source integration and credential readiness without exposing secrets."""
+    return source_status()
+
+
+@app.get("/api/intelligence/asset/{symbol}")
+async def intelligence_asset(symbol: str):
+    """Fetch multi-provider market, on-chain and news context for one asset."""
+    try:
+        return await asset_intelligence(symbol)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
 
 
 @app.on_event("shutdown")
