@@ -281,9 +281,12 @@ def run_scalp_backtest(
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "trend_15m": "bullish" if trend_long else "bearish",
             "strategy_mode": strategy_mode,
-            "pullback_5m": ("ema20_reclaim" if strategy_mode == "raschke_pullback" else
-                            "donchian_20_breakout" if strategy_mode == "donchian_breakout" else
-                            "force_index_zero_cross"),
+            "pullback_5m": (
+                "donchian_20_breakout" if strategy_mode == "donchian_breakout"
+                or (strategy_mode == "adaptive_hybrid" and adx15 >= 24)
+                else "force_index_zero_cross" if strategy_mode == "elder_impulse"
+                else "ema20_reclaim"
+            ),
             "trigger_1m": "three_bar_breakout",
             "setup_regime": ("donchian_expansion" if strategy_mode == "adaptive_hybrid" and adx15 >= 24 else "ema20_pullback" if strategy_mode == "adaptive_hybrid" else strategy_mode),
             "adx_15m": round(adx15, 2),
