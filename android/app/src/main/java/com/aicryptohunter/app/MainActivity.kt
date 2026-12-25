@@ -653,6 +653,163 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
         status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8), articles
     )
 }
+
+private data class PaperTrade(
+    val id: String, val symbol: String, val category: String, val side: String, val timeframe: String,
+    val entry: Double, val stop: Double, val tp1: Double, val tp2: Double, val createdAt: Long,
+    val quantity: Double, val remaining: Double, val tp1Hit: Boolean, val gross: Double,
+    val fees: Double, val status: String, val lastPrice: Double, val exitReason: String
+)
+private const val PAPER_PREFS = "paper_trading_v1"
+private const val PAPER_RISK_USD = 2.5
+private const val PAPER_FEE_RATE = 0.0006
+private const val PAPER_SLIPPAGE = 0.0005
+
+private fun readPaperTrades(context: Context): MutableList<PaperTrade> {
+    val raw = context.getSharedPreferences(PAPER_PREFS, Context.MODE_PRIVATE).getString("trades", "[]") ?: "[]"
+    val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+    return (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        try {
+            PaperTrade(o.getString("id"), o.getString("symbol"), o.getString("category"), o.getString("side"),
+                o.optString("timeframe", "15m"), o.getDouble("entry"), o.getDouble("stop"), o.getDouble("tp1"),
+                o.getDouble("tp2"), o.getLong("createdAt"), o.getDouble("quantity"), o.getDouble("remaining"),
+                o.optBoolean("tp1Hit"), o.optDouble("gross"), o.optDouble("fees"), o.optString("status", "OPEN"),
+                o.optDouble("lastPrice", o.getDouble("entry")), o.optString("exitReason", ""))
+        } catch (_: Exception) { null }
+    }.toMutableList()
+}
+
+private fun writePaperTrades(context: Context, trades: List<PaperTrade>) {
+    val arr = JSONArray()
+    trades.forEach { t ->
+        arr.put(JSONObject().put("id", t.id).put("symbol", t.symbol).put("category", t.category)
+            .put("side", t.side).put("timeframe", t.timeframe).put("entry", t.entry).put("stop", t.stop)
+            .put("tp1", t.tp1).put("tp2", t.tp2).put("createdAt", t.createdAt)
+            .put("quantity", t.quantity).put("remaining", t.remaining).put("tp1Hit", t.tp1Hit)
+            .put("gross", t.gross).put("fees", t.fees).put("status", t.status)
+            .put("lastPrice", t.lastPrice).put("exitReason", t.exitReason))
+    }
+    context.getSharedPreferences(PAPER_PREFS, Context.MODE_PRIVATE).edit().putString("trades", arr.toString()).apply()
+}
+
+private fun capturePaperSignal(context: Context, signal: Signal, category: String, timeframe: String) {
+    if (!signal.qualified || signal.score < MIN_SIGNAL_SCORE) return
+    if (category == "spot" && signal.side != "LONG") return
+    if (signal.entry <= 0.0 || signal.stop <= 0.0 || signal.target1 <= 0.0 || signal.target2 <= 0.0) return
+    val valid = if (signal.side == "LONG") signal.stop < signal.entry && signal.entry < signal.target1 && signal.target1 < signal.target2
+                else signal.stop > signal.entry && signal.entry > signal.target1 && signal.target1 > signal.target2
+    if (!valid) return
+    val trades = readPaperTrades(context)
+    if (trades.any { it.status == "OPEN" && it.symbol == signal.symbol && it.category == category && it.side == signal.side }) return
+    if (trades.count { it.status == "OPEN" } >= 20) return
+    val stopFraction = abs(signal.entry - signal.stop) / signal.entry
+    if (stopFraction <= 0.0) return
+    val notional = PAPER_RISK_USD / stopFraction
+    val qty = notional / signal.entry
+    val now = System.currentTimeMillis()
+    val id = "${category}_${signal.symbol}_${signal.side}_$now"
+    trades.add(PaperTrade(id, signal.symbol, category, signal.side, timeframe, signal.entry, signal.stop,
+        signal.target1, signal.target2, now, qty, qty, false, 0.0, notional * PAPER_FEE_RATE,
+        "OPEN", signal.entry, ""))
+    writePaperTrades(context, trades)
+}
+
+private fun paperExitFill(price: Double, side: String): Double =
+    price * if (side == "LONG") (1.0 - PAPER_SLIPPAGE) else (1.0 + PAPER_SLIPPAGE)
+
+private fun updatePaperTrade(t: PaperTrade, price: Double): PaperTrade {
+    if (t.status != "OPEN" || price <= 0.0) return t
+    var remaining = t.remaining
+    var tp1Hit = t.tp1Hit
+    var gross = t.gross
+    var fees = t.fees
+    var status = t.status
+    var reason = t.exitReason
+    fun close(qtyRequested: Double, level: Double, label: String) {
+        val qty = minOf(remaining, qtyRequested)
+        if (qty <= 0.0) return
+        val fill = paperExitFill(level, t.side)
+        gross += if (t.side == "LONG") (fill - t.entry * (1.0 + PAPER_SLIPPAGE)) * qty
+                 else (t.entry * (1.0 - PAPER_SLIPPAGE) - fill) * qty
+        fees += qty * fill * PAPER_FEE_RATE
+        remaining -= qty
+        reason = label
+    }
+    val stopHit = if (t.side == "LONG") price <= t.stop else price >= t.stop
+    val firstHit = if (t.side == "LONG") price >= t.tp1 else price <= t.tp1
+    val secondHit = if (t.side == "LONG") price >= t.tp2 else price <= t.tp2
+    if (stopHit) {
+        close(remaining, t.stop, "حد ضرر")
+        status = "CLOSED"
+    } else {
+        if (!tp1Hit && firstHit) {
+            close(t.quantity * 0.5, t.tp1, "هدف اول")
+            tp1Hit = true
+        }
+        if (tp1Hit && secondHit && remaining > 0.0) {
+            close(remaining, t.tp2, "هدف دوم")
+            status = "CLOSED"
+        }
+    }
+    return t.copy(remaining = remaining, tp1Hit = tp1Hit, gross = gross, fees = fees,
+        status = status, lastPrice = price, exitReason = reason)
+}
+
+private fun paperNetPnl(t: PaperTrade): Double {
+    val exitMark = if (t.status == "OPEN") paperExitFill(t.lastPrice, t.side) else 0.0
+    val unrealized = if (t.status == "OPEN") {
+        if (t.side == "LONG") (exitMark - t.entry * (1.0 + PAPER_SLIPPAGE)) * t.remaining
+        else (t.entry * (1.0 - PAPER_SLIPPAGE) - exitMark) * t.remaining
+    } else 0.0
+    val estimatedExitFee = if (t.status == "OPEN") exitMark * t.remaining * PAPER_FEE_RATE else 0.0
+    return t.gross + unrealized - t.fees - estimatedExitFee
+}
+
+private fun paperPortfolioLines(context: Context): List<String> {
+    val trades = readPaperTrades(context)
+    if (trades.isEmpty()) return listOf(
+        "سرمایه اولیه فرضی: ۵۰۰ دلار • ریسک هر معامله: ۲٫۵ دلار",
+        "هنوز سیگنال واجد شرایطی برای ثبت خودکار پیدا نشده است.",
+        "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود."
+    )
+    val prices = mutableMapOf<String, Double>()
+    val errors = ArrayList<String>()
+    listOf("linear", "spot").forEach { category ->
+        try {
+            val rows = dataList(lbankPost("/api/v3/market/tickers-full", JSONObject().put("category", category)))
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val symbol = compactSymbol(row.optString("s").ifBlank { row.optString("symbol") })
+                val price = number(row, "c", "last", "lastPrice", "price")
+                if (symbol.isNotBlank() && price > 0.0) prices["$category:$symbol"] = price
+            }
+        } catch (e: Exception) { errors.add("$category: ${e.message ?: "داده ناموجود"}") }
+    }
+    val updated = trades.map { t ->
+        val live = prices["${t.category}:${compactSymbol(t.symbol)}"]
+        if (live != null) updatePaperTrade(t, live) else t
+    }
+    writePaperTrades(context, updated)
+    val open = updated.count { it.status == "OPEN" }
+    val closed = updated.count { it.status == "CLOSED" }
+    val pnl = updated.sumOf { paperNetPnl(it) }
+    val lines = arrayListOf(
+        "سرمایه اولیه فرضی: ۵۰۰ دلار • ریسک هر معامله: ۲٫۵ دلار",
+        "کل معاملات: ${updated.size} • باز: $open • بسته: $closed",
+        "سود/زیان خالص تحقق‌یافته و شناور: ${"%.4f".format(Locale.US, pnl)} دلار",
+        "کارمزد هر سمت: ۰٫۰۶٪ • اسلیپیج هر سمت: ۰٫۰۵٪",
+        "پایش با آخرین قیمت بازار انجام می‌شود؛ ترتیب برخورد درون کندل قابل اثبات نیست."
+    )
+    if (errors.isNotEmpty()) lines.add("هشدار دریافت قیمت: " + errors.joinToString("؛ "))
+    updated.sortedByDescending { it.createdAt }.forEach { t ->
+        val sideFa = if (t.side == "LONG") "لانگ" else "شورت"
+        val statusFa = if (t.status == "OPEN") "باز" else "بسته • ${t.exitReason}"
+        lines.add("${t.symbol} • ${if (t.category == "linear") "فیوچرز" else "اسپات"} • $sideFa • $statusFa\nورود: ${fmt(t.entry)} • آخرین قیمت: ${fmt(t.lastPrice)}\nحد ضرر: ${fmt(t.stop)} • اهداف: ${fmt(t.tp1)} / ${fmt(t.tp2)}\nهدف اول: ${if (t.tp1Hit) "ثبت شد" else "در انتظار"} • سود/زیان خالص: ${"%.4f".format(Locale.US, paperNetPnl(t))} دلار")
+    }
+    return lines
+}
+
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
 
 private fun marketLines(category: String): List<String> {
@@ -878,7 +1035,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -905,6 +1062,7 @@ private fun HunterScreen() {
                         0,1 -> {
                             val r = scanAll(if(tab==0) "linear" else "spot", timeframe)
                             r.signals.filter { it.qualified && it.score >= MIN_SIGNAL_SCORE }.forEach { signal ->
+                                capturePaperSignal(context, signal, if (tab == 0) "linear" else "spot", timeframe)
                                 val sideFa = if (signal.side == "LONG") "لانگ" else "شورت"
                                 postSmartAlert(context, smartAlerts, "سیگنال معتبر • ${signal.symbol}",
                                     "$sideFa • امتیاز ${signal.score} از ۱۰۰ • ورود ${fmt(signal.entry)} • حدضرر ${fmt(signal.stop)} • هدف اول ${fmt(signal.target1)}",
@@ -954,6 +1112,7 @@ private fun HunterScreen() {
                         }
                         7 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         8 -> dexLines()
+                        10 -> paperPortfolioLines(context)
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
@@ -1058,6 +1217,7 @@ private fun HunterScreen() {
                         6 -> "رویدادهای بزرگ خرید/فروش و جابه‌جایی؛ نه ادعای شناسایی قطعی کیف‌پول نهنگ."
                         7 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
                         8 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
+                        10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
@@ -1087,7 +1247,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,2,6,9).forEach { i ->
+            listOf(0,1,2,6,9,10).forEach { i ->
                 NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕")[i])},label={Text(tabs[i],maxLines=1)})
             }
         }
