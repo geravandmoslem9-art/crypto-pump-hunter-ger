@@ -12,7 +12,7 @@ class SourceCatalogTests(unittest.TestCase):
             "glassnode","messari","lunarcrush","coinmarketcap","santiment",
             "coingecko","coinmarketcal","cointelegraph","cryptomiso","skew",
             "coincap","coincheckup","cryptocompare","worldcoinindex","cryptorank",
-            "intotheblock","tokenmetrics","bitdegree","chatgpt","wallex","coinmetrics",
+            "intotheblock","tokenmetrics","bitdegree","chatgpt","wallex","coinmetrics","coinglass","cryptoquant","coindance","tradingview",
         }
         self.assertTrue(expected.issubset(ids))
 
