@@ -635,14 +635,18 @@ def _paper_account_id(value: str) -> str:
 
 
 def _paper_account_payload(account_id: str) -> dict[str, Any]:
+    conn = None
     try:
-        with _paper_db() as conn:
-            rows = conn.execute(
-                "SELECT payload FROM paper_trades WHERE account_id=? ORDER BY updated_at ASC",
-                (account_id,)
-            ).fetchall()
+        conn = _paper_db()
+        rows = conn.execute(
+            "SELECT payload FROM paper_trades WHERE account_id=? ORDER BY updated_at ASC",
+            (account_id,)
+        ).fetchall()
     except Exception as err:
         raise HTTPException(503, f"Paper ledger storage unavailable: {type(err).__name__}") from err
+    finally:
+        if conn is not None:
+            conn.close()
 
     trades = []
     for row in rows:
@@ -754,16 +758,23 @@ async def sync_paper_ledger(request: PaperSyncRequest):
             raise HTTPException(400, "trade contains invalid numeric fields") from err
         prepared.append((account_id, trade_id, json.dumps(item, ensure_ascii=False, allow_nan=False), now))
 
+    conn = None
     try:
-        with _paper_db() as conn:
-            conn.executemany("""
-                INSERT INTO paper_trades(account_id, trade_id, payload, updated_at)
-                VALUES(?,?,?,?)
-                ON CONFLICT(account_id, trade_id) DO UPDATE SET
-                    payload=excluded.payload, updated_at=excluded.updated_at
-            """, prepared)
+        conn = _paper_db()
+        conn.executemany("""
+            INSERT INTO paper_trades(account_id, trade_id, payload, updated_at)
+            VALUES(?,?,?,?)
+            ON CONFLICT(account_id, trade_id) DO UPDATE SET
+                payload=excluded.payload, updated_at=excluded.updated_at
+        """, prepared)
+        conn.commit()
     except Exception as err:
+        if conn is not None:
+            conn.rollback()
         raise HTTPException(503, f"Paper ledger write failed: {type(err).__name__}") from err
+    finally:
+        if conn is not None:
+            conn.close()
     result = _paper_account_payload(account_id)
     result["synced_trades"] = len(prepared)
     return result
