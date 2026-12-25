@@ -78,8 +78,14 @@ def run_strategy_backtest(
         stop = entry - distance if direction == "LONG" else entry + distance
         tp1 = entry + distance if direction == "LONG" else entry - distance
         tp2 = entry + 2 * distance if direction == "LONG" else entry - 2 * distance
-        quantity = risk_usdt / distance
         entry_fill = entry * (1 + slippage_rate if direction == "LONG" else 1 - slippage_rate)
+        stop_fill = stop * (1 - slippage_rate if direction == "LONG" else 1 + slippage_rate)
+        gross_loss_per_unit = (entry_fill - stop_fill) if direction == "LONG" else (stop_fill - entry_fill)
+        loss_per_unit_with_costs = gross_loss_per_unit + (entry_fill + stop_fill) * fee_rate
+        if loss_per_unit_with_costs <= 0:
+            i += 1
+            continue
+        quantity = risk_usdt / loss_per_unit_with_costs
         remaining = quantity
         gross = 0.0
         fees = entry_fill * quantity * fee_rate
