@@ -565,6 +565,45 @@ private fun dexLines(): List<String> {
     if (output.isEmpty()) return listOf("فعلاً توکن تازه‌ای از منابع عمومی دریافت نشد.")
     return output.values.take(60)
 }
+private fun analyzeOneAsset(raw: String, category: String, timeframe: String): List<String> {
+    val cleaned = raw.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+    if (cleaned.isBlank()) return listOf("نماد ارز را وارد کن؛ مثل BTC")
+    val symbol = if (cleaned.endsWith("USDT")) cleaned else cleaned + "USDT"
+    val rows = dataList(lbankPost("/api/v3/market/tickers-full", JSONObject().put("category", category)))
+    val ticker = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull {
+        it.optString("s").ifBlank { it.optString("symbol") }.replace(Regex("[^A-Z0-9]"), "").equals(symbol, true)
+    } ?: throw IllegalStateException(symbol + " در بازار انتخابی LBank پیدا نشد.")
+    val main = loadCandles(symbol, timeframe, category)
+    val confirmTf = if (timeframe == "15m") "1h" else if (timeframe == "1h") "4h" else "1d"
+    val confirm = loadCandles(symbol, confirmTf, category)
+    val closes = main.map { it.close }
+    val e20 = ema(closes, 20); val e50 = ema(closes, 50); val strength = rsi(closes)
+    val tech = technicalSignal(symbol, main, confirm, timeframe)
+    val out = ArrayList<String>()
+    out.add("تحلیل اختصاصی " + symbol + " • " + (if (category == "spot") "اسپات" else "فیوچرز"))
+    out.add("قیمت: " + fmt(number(ticker, "c", "last", "lastPrice", "price")) + " USDT")
+    out.add("تایم‌فریم: " + timeframe + " • تأیید: " + confirmTf)
+    out.add("RSI: " + "%.1f".format(Locale.US, strength) + " • EMA20: " + fmt(e20) + " • EMA50: " + fmt(e50))
+    if (tech == null) out.add("سیگنال معتبر فعلاً وجود ندارد؛ شرایط تکنیکال ورود کامل نیست.")
+    else {
+        out.add("سناریوی تکنیکال: " + tech.side + " • امتیاز " + tech.technical + "/100")
+        out.add("ورود مرجع: " + fmt(tech.entry) + " • حد ضرر: " + fmt(tech.stop) + " • اهداف: " + fmt(tech.target1) + " / " + fmt(tech.target2))
+        out.add(tech.reasons.joinToString("؛ "))
+    }
+    try {
+        val w = whaleScore(baseAsset(symbol), fetchWhales())
+        out.add("نهنگ‌ها: " + (w.first?.toString() ?: "داده مرتبط موجود نیست"))
+        out.addAll(w.second)
+    } catch (e: Exception) { out.add("داده نهنگ: " + (e.message ?: "ناموجود")) }
+    try {
+        val n = newsScore(baseAsset(symbol), fetchNews())
+        out.add("اخبار مرتبط: " + (n.first?.toString() ?: "خبر مرتبط پیدا نشد"))
+        out.addAll(n.second)
+    } catch (e: Exception) { out.add("اخبار: " + (e.message ?: "ناموجود")) }
+    out.add("تحلیل آزمایشی است؛ پیش از معامله واقعی، در Paper Trading اعتبارسنجی شود.")
+    return out
+}
+
 private val trackedPeople = listOf("elon musk","vitalik","cz","changpeng zhao","donald trump","jerome powell","michael saylor","arthur hayes","justin sun","cathie wood")
 
 class MainActivity : ComponentActivity() {
@@ -573,12 +612,14 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","خریدهای بزرگ","LBank","DEX")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","خریدهای بزرگ","LBank","DEX","تحلیل ارز")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
     var lastAutoLoadKey by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
+    var symbolInput by remember { mutableStateOf("BTC") }
+    var manualCategory by remember { mutableStateOf("linear") }
     var autoRefresh by remember { mutableStateOf(false) }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
     val cachedLines = remember { mutableStateMapOf<Int, List<String>>() }
@@ -608,7 +649,8 @@ private fun HunterScreen() {
                         }
                         3 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." } }
                         4 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
-                        else -> dexLines()
+                        5 -> dexLines()
+                        else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
                 cachedLines[tab] = lines
@@ -642,11 +684,21 @@ private fun HunterScreen() {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."},label={Text(t)}) }
         }
-        if (tab == 0 || tab == 1) {
+        if (tab == 0 || tab == 1 || tab == 6) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=4.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 listOf("15m" to "۱۵ دقیقه", "1h" to "۱ ساعت", "4h" to "۴ ساعت").forEach { (value, label) ->
                     FilterChip(selected=timeframe==value,onClick={if(timeframe!=value){timeframe=value;lines=emptyList();status="تایم‌فریم تغییر کرد؛ اسکن تازه آغاز می‌شود."}},label={Text(label)})
                 }
+            }
+        }
+        if (tab == 6) {
+            OutlinedTextField(value = symbolInput, onValueChange = { symbolInput = it.uppercase(Locale.US) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
+                label = { Text("نماد ارز؛ مثل BTC، ETH یا SOLUSDT") })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = manualCategory == "linear", onClick = { manualCategory = "linear" }, label = { Text("فیوچرز") })
+                FilterChip(selected = manualCategory == "spot", onClick = { manualCategory = "spot" }, label = { Text("اسپات") })
+                Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy) { Text("تحلیل همین ارز") }
             }
         }
         Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
@@ -683,7 +735,8 @@ private fun HunterScreen() {
                         2 -> "اخبار عمومی و جداسازی خبرهایی که نام افراد اثرگذار بازار در آن‌ها آمده است."
                         3 -> "رویدادهای بزرگ خرید/فروش و جابه‌جایی؛ نه ادعای شناسایی قطعی کیف‌پول نهنگ."
                         4 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
-                        else -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
+                        5 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
+                        else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
                 } }
@@ -712,7 +765,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇")[i])},label={Text(t,maxLines=1)}) }
+            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇","⌕")[i])},label={Text(t,maxLines=1)}) }
         }
     }
 }
