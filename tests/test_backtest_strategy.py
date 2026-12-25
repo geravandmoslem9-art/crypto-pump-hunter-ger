@@ -1,6 +1,6 @@
 import unittest
 
-from backtest_strategy import run_strategy_backtest
+from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest
 
 
 def make_candles(count=180):
@@ -27,6 +27,19 @@ class StrategyBacktestTests(unittest.TestCase):
         self.assertIn("max_drawdown_percent", result["stats"])
         self.assertIn("long", result["stats"])
         self.assertIn("short", result["stats"])
+
+
+    def test_walk_forward_uses_only_each_fold_test_signals(self):
+        result = run_walk_forward_backtest(make_candles(240), symbol="BTCUSDT", folds=3)
+        self.assertEqual(result["execution"], "paper_only_no_orders_sent")
+        self.assertEqual(len(result["folds"]), 3)
+        self.assertEqual(result["out_of_sample"]["trades"],
+                         sum(f["out_of_sample_trades"] for f in result["folds"]))
+        self.assertTrue(all(x["execution"] == "paper_only" for x in result["trades"]))
+
+    def test_walk_forward_rejects_short_history(self):
+        with self.assertRaisesRegex(ValueError, "at least"):
+            run_walk_forward_backtest(make_candles(120), symbol="BTCUSDT", folds=3)
 
     def test_rejects_insufficient_history(self):
         with self.assertRaisesRegex(ValueError, "at least 80"):
