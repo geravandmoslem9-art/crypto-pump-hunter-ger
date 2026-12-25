@@ -714,7 +714,7 @@ private fun capturePaperSignal(context: Context, signal: Signal, category: Strin
     val now = System.currentTimeMillis()
     val id = "${category}_${signal.symbol}_${signal.side}_$now"
     trades.add(PaperTrade(id, signal.symbol, category, signal.side, timeframe, signal.entry, signal.stop,
-        signal.target1, signal.target2, now, qty, qty, false, 0.0, notional * PAPER_FEE_RATE,
+        signal.target1, signal.target2, now, qty, qty, false, 0.0, entryFill * qty * PAPER_FEE_RATE,
         "OPEN", signal.entry, ""))
     writePaperTrades(context, trades)
 }
