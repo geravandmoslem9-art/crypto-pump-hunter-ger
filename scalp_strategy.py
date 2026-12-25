@@ -243,7 +243,7 @@ def run_scalp_walk_forward(
     if not isinstance(folds, int) or not 2 <= folds <= 5:
         raise ValueError("folds must be between 2 and 5")
     one = _validate_rows(candles_1m, "1m")
-    warmup = 500
+    warmup = 1000
     if len(one) < warmup + folds * 100:
         raise ValueError(f"at least {warmup + folds * 100} one-minute candles are required")
     fold_size = (len(one) - warmup) // folds
