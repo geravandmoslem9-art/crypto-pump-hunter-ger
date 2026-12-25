@@ -13,6 +13,9 @@ from typing import Any
 import ccxt.async_support as ccxt
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from paper_trading import simulate_trade, summarize_trades
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
 BUILD_MARKER = "lbank-v3-persian-news-translation-v1-2026-12-24"
@@ -25,7 +28,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=False,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -316,6 +319,82 @@ async def root():
     }
 
 
+class BacktestReplayRequest(BaseModel):
+    symbol: str
+    category: str = "linear"
+    timeframe: str = "15m"
+    direction: str
+    entry: float
+    stop_loss: float
+    take_profit_1: float
+    take_profit_2: float
+    signal_time_ms: int
+    risk_usdt: float = RISK_USDT_DEFAULT
+    limit: int = 200
+    fee_rate: float = 0.0006
+    slippage_rate: float = 0.0005
+
+
+@app.post("/api/backtest/replay")
+async def backtest_replay(request: BacktestReplayRequest):
+    """Replay a user-supplied signal against real historical LBank candles; never places orders."""
+    category = request.category.lower().strip()
+    timeframe = request.timeframe.strip()
+    if category not in {"spot", "linear"}:
+        raise HTTPException(400, "category must be spot or linear")
+    if timeframe not in {"5m", "15m", "1h", "4h"}:
+        raise HTTPException(400, "timeframe must be 5m, 15m, 1h or 4h")
+    if request.limit < 50 or request.limit > 500:
+        raise HTTPException(400, "limit must be between 50 and 500")
+    raw_symbol = request.symbol.strip()
+    if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    if category == "linear":
+        exchange_symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
+    else:
+        if "_" in raw_symbol:
+            exchange_symbol = raw_symbol.lower()
+        elif "/" in raw_symbol:
+            exchange_symbol = raw_symbol.replace("/", "_").lower()
+        else:
+            raise HTTPException(400, "spot symbol must use BASE_QUOTE format, e.g. btc_usdt")
+    timeout = aiohttp.ClientTimeout(total=25)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            candles = await fetch_lbank_ohlcv(
+                session, exchange_symbol, category, timeframe, limit=request.limit
+            )
+        plan = {
+            "symbol": raw_symbol,
+            "direction": request.direction,
+            "entry": request.entry,
+            "stop_loss": request.stop_loss,
+            "take_profit_1": request.take_profit_1,
+            "take_profit_2": request.take_profit_2,
+            "risk_usdt": request.risk_usdt,
+            "signal_time_ms": request.signal_time_ms,
+        }
+        trade = simulate_trade(
+            plan, candles, fee_rate=request.fee_rate,
+            slippage_rate=request.slippage_rate,
+        )
+        stats = summarize_trades([trade], initial_equity=500.0)
+        return {
+            "exchange": "LBank",
+            "market_type": category,
+            "timeframe": timeframe,
+            "candles_received": len(candles),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "trade": trade,
+            "stats": stats,
+            "execution": "paper_only_no_orders_sent",
+        }
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"LBank historical replay unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "service": APP_NAME, "build_marker": BUILD_MARKER, "flow_scan": "/api/flow/scan", "opportunities": "/api/opportunities", "time": datetime.now(timezone.utc).isoformat()}
@@ -334,6 +413,8 @@ async def config():
         "flow_scan": "/api/flow/scan",
         "opportunities": "/api/opportunities",
         "execution": "signals_only",
+        "paper_replay": "/api/backtest/replay",
+        "paper_execution_enabled": False,
     }
 
 
