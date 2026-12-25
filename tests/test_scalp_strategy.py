@@ -1,6 +1,6 @@
 import unittest
 
-from scalp_strategy import run_scalp_backtest, run_scalp_walk_forward
+from scalp_strategy import run_scalp_backtest, run_scalp_walk_forward, run_strategy_lab_walk_forward
 
 
 def candles(count, interval_ms, base=100.0):
@@ -35,6 +35,22 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
         self.assertEqual(result["out_of_sample"]["trades"],
                          sum(x["out_of_sample_trades"] for x in result["folds"]))
+
+    def test_strategy_lab_compares_three_fixed_paper_strategies(self):
+        one = candles(2000, 60_000)
+        five = candles(600, 300_000)
+        fifteen = candles(350, 900_000)
+        result = run_strategy_lab_walk_forward(
+            one, five, fifteen, symbol="BTCUSDT", risk_usdt=15, folds=3
+        )
+        self.assertEqual(
+            set(result["strategies"]),
+            {"raschke_pullback", "donchian_breakout", "elder_impulse"},
+        )
+        self.assertEqual(result["execution"], "paper_only_no_orders_sent")
+        for strategy in result["strategies"].values():
+            self.assertEqual(strategy["execution"], "paper_only_no_orders_sent")
+            self.assertEqual(len(strategy["folds"]), 3)
 
     def test_risk_budget_cannot_exceed_15(self):
         with self.assertRaisesRegex(ValueError, "no more than 15"):
