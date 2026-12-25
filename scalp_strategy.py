@@ -221,6 +221,12 @@ def run_scalp_backtest(
             i += 1
             continue
         quantity = risk_usdt / loss_per_unit_costed
+        position_notional_usdt = entry_fill * quantity
+        estimated_entry_fee_usdt = entry_fill * quantity * fee_rate
+        estimated_stop_fee_usdt = stop_fill * quantity * fee_rate
+        estimated_round_trip_slippage_usdt = (
+            abs(entry_fill - entry) + abs(stop_fill - stop)
+        ) * quantity
         remaining = quantity
         gross = 0.0
         fees = entry_fill * quantity * fee_rate
@@ -276,8 +282,13 @@ def run_scalp_backtest(
             "signal_time_ms": signal_ts, "entry_time_ms": int(entry_bar[0]),
             "exit_time_ms": exit_ts, "entry_price": entry_fill,
             "stop_loss": stop, "take_profit_1": tp1, "take_profit_2": tp2,
-            "risk_budget_usdt": risk_usdt, "gross_pnl_usdt": gross,
-            "fees_usdt": fees, "net_pnl_usdt": net,
+            "risk_budget_usdt": risk_usdt,
+            "position_notional_usdt": round(position_notional_usdt, 4),
+            "stop_distance_percent": round(abs(entry - stop) / entry * 100, 4),
+            "estimated_entry_fee_usdt": round(estimated_entry_fee_usdt, 6),
+            "estimated_stop_fee_usdt": round(estimated_stop_fee_usdt, 6),
+            "estimated_round_trip_slippage_usdt": round(estimated_round_trip_slippage_usdt, 6),
+            "gross_pnl_usdt": gross, "fees_usdt": fees, "net_pnl_usdt": net,
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "trend_15m": "bullish" if trend_long else "bearish",
             "strategy_mode": strategy_mode,
