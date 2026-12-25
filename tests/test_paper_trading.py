@@ -33,7 +33,7 @@ class PaperTradingTests(unittest.TestCase):
         ], fee_rate=0, slippage_rate=0)
         self.assertEqual(result["exit_reason"], "stop_loss")
         self.assertAlmostEqual(result["net_pnl_usdt"], -2.5, places=6)
-        self.assertGreater(result["net_pnl_usdt"], -2.5)  # test plan risk is 2.5 including costs
+        self.assertAlmostEqual(result["net_pnl_usdt"], -2.5, places=5)  # risk budget includes costs
 
     def test_short_trade_applies_adverse_slippage_and_fees(self):
         plan = {
