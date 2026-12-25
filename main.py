@@ -1810,6 +1810,24 @@ async def derivatives_metrics(symbol: str = "", limit: int = 25):
             if oi_change is not None and previous["open_interest_contracts"] not in (0, None)
             else None
         )
+        previous_price = previous.get("last_price") if previous else None
+        price_change_pct = (
+            (row["last"] - previous_price) / previous_price * 100
+            if previous_price not in (None, 0) and oi_change is not None
+            else None
+        )
+        if oi_change_pct is None or price_change_pct is None:
+            positioning_context = "collecting_baseline"
+        elif price_change_pct > 0.05 and oi_change_pct > 0.05:
+            positioning_context = "price_up_oi_up"
+        elif price_change_pct < -0.05 and oi_change_pct > 0.05:
+            positioning_context = "price_down_oi_up"
+        elif price_change_pct > 0.05 and oi_change_pct < -0.05:
+            positioning_context = "price_up_oi_down"
+        elif price_change_pct < -0.05 and oi_change_pct < -0.05:
+            positioning_context = "price_down_oi_down"
+        else:
+            positioning_context = "mixed_or_flat"
         output.append({
             **row,
             "funding_rate_pct": round(rate * 100, 6) if rate is not None else None,
@@ -1817,6 +1835,8 @@ async def derivatives_metrics(symbol: str = "", limit: int = 25):
             "open_interest_status": "available_snapshot" if oi is not None else "unavailable",
             "open_interest_change_contracts": round(oi_change, 8) if oi_change is not None else None,
             "open_interest_change_pct": round(oi_change_pct, 6) if oi_change_pct is not None else None,
+            "price_change_since_previous_pct": round(price_change_pct, 6) if price_change_pct is not None else None,
+            "positioning_context": positioning_context,
             "open_interest_previous_observed_at": datetime.fromtimestamp(previous["observed_at"], timezone.utc).isoformat() if previous else None,
             "open_interest_history_samples": len(history),
             "open_interest_change_status": "available" if oi_change is not None else ("collecting_baseline" if oi is not None else "unavailable"),
