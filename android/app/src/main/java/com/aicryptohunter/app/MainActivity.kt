@@ -816,11 +816,11 @@ private fun paperPortfolioLines(context: Context): List<String> {
 }
 
 
-private fun runStrategyBacktest(apiBaseUrl: String, symbolInput: String, category: String, timeframe: String, limit: Int): List<String> {
-    val base = apiBaseUrl.trim().trimEnd('/')
-    if (!base.startsWith("https://")) throw IllegalArgumentException("آدرس سرور باید با https:// شروع شود.")
+private fun runStrategyBacktest(symbolInput: String, category: String, timeframe: String, limit: Int): List<String> {
     val raw = symbolInput.trim().uppercase(Locale.US)
-    if (raw.isBlank()) throw IllegalArgumentException("نماد ارز را وارد کن؛ مثل BTC یا BTCUSDT.")
+    if (raw.isBlank()) throw IllegalArgumentException("نماد ارز را وارد کن؛ مثل BTC یا ETH.")
+    if (timeframe !in setOf("1h", "4h")) throw IllegalArgumentException("تایم‌فریم بک‌تست باید ۱ یا ۴ ساعت باشد.")
+    if (limit !in setOf(250, 500, 1000)) throw IllegalArgumentException("تعداد کندل انتخاب‌شده معتبر نیست.")
     val symbol = if (category == "spot") {
         val normalized = raw.replace("/", "_").replace("-", "_")
         if (normalized.contains("_")) normalized.lowercase(Locale.US)
@@ -829,38 +829,164 @@ private fun runStrategyBacktest(apiBaseUrl: String, symbolInput: String, categor
             raw.removeSuffix(quote).lowercase(Locale.US) + "_" + quote.lowercase(Locale.US)
         }
     } else compactSymbol(raw)
-    val request = JSONObject().put("symbol", symbol).put("category", category)
-        .put("timeframe", timeframe).put("risk_usdt", PAPER_RISK_USD).put("limit", limit)
-        .put("fee_rate", PAPER_FEE_RATE).put("slippage_rate", PAPER_SLIPPAGE)
-    val result = JSONObject(http("POST", "$base/api/backtest/strategy", request))
-    if (result.optString("execution") != "paper_only_no_orders_sent") throw IllegalStateException("پاسخ سرور اجرای صرفاً آزمایشی را تأیید نکرد.")
-    val stats = result.optJSONObject("stats") ?: throw IllegalStateException("بخش آمار در پاسخ سرور وجود ندارد.")
-    val trades = result.optJSONArray("trades") ?: JSONArray()
-    val long = stats.optJSONObject("long") ?: JSONObject()
-    val short = stats.optJSONObject("short") ?: JSONObject()
+
+    val request = JSONObject().put("category", category).put("symbol", symbol)
+        .put("interval", timeframe).put("limit", limit).put("type", "market")
+    val response = lbankPost("/api/v3/market/kline", request)
+    if (response.optString("code") != "200") {
+        throw IllegalStateException("LBank داده تاریخی را تأیید نکرد: " + response.optString("msg", response.toString().take(180)))
+    }
+    val rawRows = dataList(response)
+    val candles = ArrayList<Candle>()
+    for (index in 0 until rawRows.length()) {
+        val row = rawRows.optJSONObject(index) ?: continue
+        var timestamp = number(row, "timestamp", "ts", "time").toLong()
+        if (timestamp in 1..999999999999L) timestamp *= 1000L
+        val open = number(row, "open", "o")
+        val high = number(row, "high", "h")
+        val low = number(row, "low", "l")
+        val close = number(row, "close", "c")
+        val volume = number(row, "volume", "qty", "vol", "amount")
+        if (timestamp > 0L && open > 0.0 && high > 0.0 && low > 0.0 && close > 0.0) {
+            candles.add(Candle(timestamp, open, high, low, close, volume))
+        }
+    }
+    val rows = candles.distinctBy { it.time }.sortedBy { it.time }
+    if (rows.size < 80) throw IllegalStateException("فقط " + rows.size + " کندل معتبر دریافت شد؛ حداقل ۸۰ کندل لازم است.")
+
+    data class SimTrade(
+        val direction: String, val signalTime: Long, val entryTime: Long, val exitTime: Long,
+        val entry: Double, val stop: Double, val tp1: Double, val tp2: Double,
+        val net: Double, val r: Double, val reason: String
+    )
+    val trades = ArrayList<SimTrade>()
+    var i = 60
+    while (i < rows.size - 1) {
+        val history = rows.subList(0, i + 1)
+        val closes = history.map { it.close }
+        val volumes = history.map { it.volume }
+        val fast = ema(closes.takeLast(60), 20)
+        val slow = ema(closes.takeLast(60), 50)
+        val strength = rsi(closes.takeLast(30))
+        val priorVolumes = volumes.takeLast(21).dropLast(1)
+        val averageVolume = if (priorVolumes.isNotEmpty()) priorVolumes.average() else 0.0
+        val volumeRatio = if (averageVolume > 0.0) volumes.last() / averageVolume else 0.0
+        if (volumeRatio < 1.2) { i++; continue }
+        val direction = when {
+            fast > slow && strength in 52.0..68.0 -> "LONG"
+            fast < slow && strength in 32.0..48.0 -> "SHORT"
+            else -> null
+        }
+        if (direction == null) { i++; continue }
+
+        val signal = rows[i]
+        val entryBar = rows[i + 1]
+        val entry = entryBar.open
+        val volatility = atr(history.takeLast(16))
+        if (entry <= 0.0 || volatility <= 0.0) { i++; continue }
+        val distance = max(volatility * 1.2, entry * 0.0025)
+        val stop = if (direction == "LONG") entry - distance else entry + distance
+        val target1 = if (direction == "LONG") entry + distance else entry - distance
+        val target2 = if (direction == "LONG") entry + 2.0 * distance else entry - 2.0 * distance
+        val entryFill = entry * (if (direction == "LONG") 1.0 + PAPER_SLIPPAGE else 1.0 - PAPER_SLIPPAGE)
+        val stopFill = stop * (if (direction == "LONG") 1.0 - PAPER_SLIPPAGE else 1.0 + PAPER_SLIPPAGE)
+        val grossLossPerUnit = if (direction == "LONG") entryFill - stopFill else stopFill - entryFill
+        val lossPerUnitWithCosts = grossLossPerUnit + (entryFill + stopFill) * PAPER_FEE_RATE
+        if (lossPerUnitWithCosts <= 0.0) { i++; continue }
+        val quantity = PAPER_RISK_USD / lossPerUnitWithCosts
+        var remaining = quantity
+        var gross = 0.0
+        var fees = entryFill * quantity * PAPER_FEE_RATE
+        var firstTargetDone = false
+        var exitReason = "end_of_data"
+        var lastIndex = rows.lastIndex
+        fun closePosition(requestedQty: Double, price: Double) {
+            val qty = minOf(requestedQty, remaining)
+            if (qty <= 0.0) return
+            val fill = price * (if (direction == "LONG") 1.0 - PAPER_SLIPPAGE else 1.0 + PAPER_SLIPPAGE)
+            gross += (if (direction == "LONG") fill - entryFill else entryFill - fill) * qty
+            fees += fill * qty * PAPER_FEE_RATE
+            remaining -= qty
+        }
+        for (j in (i + 1) until rows.size) {
+            val bar = rows[j]
+            val stopHit = if (direction == "LONG") bar.low <= stop else bar.high >= stop
+            val firstHit = if (direction == "LONG") bar.high >= target1 else bar.low <= target1
+            val secondHit = if (direction == "LONG") bar.high >= target2 else bar.low <= target2
+            if (stopHit) {
+                closePosition(remaining, stop)
+                exitReason = "stop_loss"; lastIndex = j
+                break
+            }
+            if (!firstTargetDone && firstHit) {
+                closePosition(quantity * 0.5, target1)
+                firstTargetDone = true
+            }
+            if (firstTargetDone && remaining > quantity * 1e-10 && secondHit) {
+                closePosition(remaining, target2)
+                exitReason = "take_profit_2"; lastIndex = j
+                break
+            }
+            if (remaining <= quantity * 1e-10) {
+                exitReason = "take_profit_2"; lastIndex = j
+                break
+            }
+        }
+        if (remaining > quantity * 1e-10) closePosition(remaining, rows[lastIndex].close)
+        val net = gross - fees
+        trades.add(SimTrade(direction, signal.time, entryBar.time, rows[lastIndex].time, entryFill,
+            stop, target1, target2, net, net / PAPER_RISK_USD, exitReason))
+        i = max(lastIndex + 1, i + 1)
+    }
+
+    val wins = trades.count { it.net > 0.0 }
+    val losses = trades.count { it.net < 0.0 }
+    val netPnl = trades.sumOf { it.net }
+    val grossWins = trades.filter { it.net > 0.0 }.sumOf { it.net }
+    val grossLosses = -trades.filter { it.net < 0.0 }.sumOf { it.net }
+    val profitFactor = when {
+        grossLosses > 0.0 -> "%.2f".format(Locale.US, grossWins / grossLosses)
+        grossWins > 0.0 -> "∞"
+        else -> "—"
+    }
+    var equity = 500.0
+    var peak = equity
+    var maxDrawdown = 0.0
+    trades.forEach { trade ->
+        equity += trade.net
+        if (equity > peak) peak = equity
+        if (peak > 0.0) maxDrawdown = max(maxDrawdown, (peak - equity) / peak * 100.0)
+    }
+    val longTrades = trades.filter { it.direction == "LONG" }
+    val shortTrades = trades.filter { it.direction == "SHORT" }
+    val winRate = if (trades.isNotEmpty()) wins * 100.0 / trades.size else 0.0
+    val expectancy = if (trades.isNotEmpty()) netPnl / trades.size else 0.0
+    val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
     val lines = arrayListOf(
-        "بک‌تست تاریخی LBank • ${result.optString("symbol", symbol)} • ${if (category == "linear") "فیوچرز" else "اسپات"}",
-        "تایم‌فریم: $timeframe • کندل‌های دریافت‌شده: ${result.optInt("candles_used")} • سقف داده: $limit",
-        "استراتژی: ${result.optString("strategy")}",
-        "سرمایه آغازین: ۵۰۰ دلار • بودجه ریسک هر معامله: ۱۰ دلار",
-        "تعداد معاملات: ${stats.optInt("trades")} • برد: ${stats.optInt("wins")} • باخت: ${stats.optInt("losses")}",
-        "نرخ برد: ${stats.optDouble("win_rate_percent")}٪ • سود/زیان خالص: ${fmt(number(stats, "net_pnl_usdt"))} USDT",
-        "سرمایه نهایی: ${fmt(number(stats, "final_equity_usdt"))} USDT • امید ریاضی: ${fmt(number(stats, "expectancy_usdt"))} USDT",
-        "Profit Factor: ${stats.opt("profit_factor")} • حداکثر افت سرمایه: ${stats.optDouble("max_drawdown_percent")}٪",
-        "لانگ: ${long.optInt("trades")} معامله • ${fmt(number(long, "net_pnl_usdt"))} USDT",
-        "شورت: ${short.optInt("trades")} معامله • ${fmt(number(short, "net_pnl_usdt"))} USDT",
-        "بازه داده: ${result.optString("period_start_ms")} تا ${result.optString("period_end_ms")} • ${result.optString("generated_at")}",
+        "بک‌تست تاریخی LBank • " + symbol + " • " + if (category == "linear") "فیوچرز" else "اسپات",
+        "منبع: API مستقیم LBank • محاسبات روی گوشی • " + rows.size + " کندل از سقف درخواستی " + limit,
+        "تایم‌فریم: " + timeframe + " • بازه: " + dateFormat.format(java.util.Date(rows.first().time)) + " تا " + dateFormat.format(java.util.Date(rows.last().time)),
+        "استراتژی: EMA20/50 + RSI14 + حجم نسبی حداقل ۱٫۲ • ورود کندل بعدی • حد ضرر ۱٫۲ ATR • خروج نصف در ۱R و نصف در ۲R",
+        "سرمایه فرضی آغازین: ۵۰۰ USDT • بودجه ریسک هر معامله: " + fmt(PAPER_RISK_USD) + " USDT",
+        "تعداد معاملات: " + trades.size + " • برد: " + wins + " • باخت: " + losses,
+        "نرخ برد: " + "%.2f".format(Locale.US, winRate) + "٪ • سود/زیان خالص: " + fmt(netPnl) + " USDT",
+        "سرمایه نهایی فرضی: " + fmt(equity) + " USDT • امید ریاضی هر معامله: " + fmt(expectancy) + " USDT",
+        "Profit Factor: " + profitFactor + " • حداکثر افت سرمایه: " + "%.2f".format(Locale.US, maxDrawdown) + "٪",
+        "لانگ: " + longTrades.size + " معامله • خالص " + fmt(longTrades.sumOf { it.net }) + " USDT",
+        "شورت: " + shortTrades.size + " معامله • خالص " + fmt(shortTrades.sumOf { it.net }) + " USDT",
+        "کارمزد هر سمت: " + (PAPER_FEE_RATE * 100.0) + "٪ • اسلیپیج هر سمت: " + (PAPER_SLIPPAGE * 100.0) + "٪",
         "اجرای صرفاً آزمایشی؛ هیچ سفارش واقعی ارسال نشده است."
     )
-    for (i in 0 until minOf(trades.length(), 40)) {
-        val t = trades.optJSONObject(i) ?: continue
-        lines.add("${t.optString("symbol")} • ${t.optString("direction")} • ورود ${fmt(number(t, "entry_price"))} • حد ضرر ${fmt(number(t, "stop_loss"))} • خروج ${t.optString("exit_reason")} • خالص ${fmt(number(t, "net_pnl_usdt"))} USDT • ${t.optDouble("r_multiple")}R")
+    trades.take(40).forEach { trade ->
+        lines.add(trade.direction + " • ورود " + fmt(trade.entry) + " • حد ضرر " + fmt(trade.stop) +
+            " • اهداف " + fmt(trade.tp1) + " / " + fmt(trade.tp2) + " • خروج " + trade.reason +
+            " • خالص " + fmt(trade.net) + " USDT • " + "%.2f".format(Locale.US, trade.r) + "R")
     }
-    val limitations = result.optJSONArray("limitations")
-    if (limitations != null) for (i in 0 until limitations.length()) lines.add("محدودیت: ${limitations.optString(i)}")
+    lines.add("محدودیت: شبیه‌سازی OHLC است؛ اگر حد ضرر و هدف در یک کندل لمس شوند، حد ضرر مقدم فرض می‌شود.")
+    lines.add("محدودیت: کارمزد و لغزش قیمت تخمینی‌اند و تاریخچه در دسترس LBank ممکن است از تعداد درخواستی کمتر باشد.")
+    lines.add("محدودیت: این استراتژی مبنای پژوهشی است و سودآوری آن تضمین یا اعتبارسنجی نشده است.")
     return lines
 }
-
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
 
 private fun marketLines(category: String): List<String> {
@@ -1094,7 +1220,6 @@ private fun HunterScreen() {
     var query by remember { mutableStateOf("") }
     var symbolInput by remember { mutableStateOf("BTC") }
     var manualCategory by remember { mutableStateOf("linear") }
-    var backtestApiUrl by remember { mutableStateOf(context.getSharedPreferences("backtest_settings", Context.MODE_PRIVATE).getString("api_url", "") ?: "") }
     var backtestSymbol by remember { mutableStateOf("BTC") }
     var backtestCategory by remember { mutableStateOf("linear") }
     var backtestTimeframe by remember { mutableStateOf("4h") }
@@ -1169,7 +1294,7 @@ private fun HunterScreen() {
                         7 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
-                        11 -> runStrategyBacktest(backtestApiUrl, backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
+                        11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
@@ -1222,10 +1347,6 @@ private fun HunterScreen() {
             }
         }
         if (tab == 11) {
-            OutlinedTextField(value = backtestApiUrl,
-                onValueChange = { backtestApiUrl = it; context.getSharedPreferences("backtest_settings", Context.MODE_PRIVATE).edit().putString("api_url", it).apply() },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
-                label = { Text("آدرس سرور بک‌تست (HTTPS)") }, placeholder = { Text("https://your-api-domain.example") })
             OutlinedTextField(value = backtestSymbol, onValueChange = { backtestSymbol = it.uppercase(Locale.US) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
                 label = { Text("نماد ارز؛ مثل BTC یا ETHUSDT") })
@@ -1243,7 +1364,7 @@ private fun HunterScreen() {
             Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 Text(if (busy) "در حال اجرای بک‌تست..." else "اجرای بک‌تست تاریخی")
             }
-            Text("ریسک هر معامله ۱۰ دلار • کارمزد و اسلیپیج لحاظ می‌شود • فقط داده تاریخی LBank • بدون سفارش واقعی",
+            Text("دریافت مستقیم کندل‌های تاریخی از LBank • محاسبات روی گوشی • ریسک هر معامله ۱۰ دلار • بدون سفارش واقعی",
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
         }
         Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
