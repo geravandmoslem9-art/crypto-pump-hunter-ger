@@ -57,7 +57,8 @@ class PaperTradingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LONG levels"):
             simulate_trade(plan, [candle(2000, 100, 101, 99, 100)])
 
-    # Regression: stop-loss budget must include entry/exit fees and slippage.\n    def test_summary_reports_drawdown_and_direction_breakdown(self):
+    # Regression: stop-loss budget must include entry/exit fees and slippage.
+    def test_summary_reports_drawdown_and_direction_breakdown(self):
         trades = [
             {"direction": "LONG", "net_pnl_usdt": 5, "r_multiple": 2},
             {"direction": "SHORT", "net_pnl_usdt": -3, "r_multiple": -1.2},
