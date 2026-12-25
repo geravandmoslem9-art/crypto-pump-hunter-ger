@@ -1284,34 +1284,41 @@ async def _translate_news_items(items):
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async def translate_item(item):
             original_title = item.get("title", "")
-            # RSS adapters store article excerpts in summary; translate that field too.
             original_summary = item.get("summary") or item.get("description", "")
-            title_fa, summary_fa = await asyncio.gather(
+            original_article = item.get("article_text") or ""
+            if len(original_article) < 500 and item.get("url"):
+                fetched = await _fetch_full_article_text(session, item.get("url"))
+                if len(fetched) > len(original_article):
+                    original_article = fetched
+            title_fa, summary_fa, article_fa = await asyncio.gather(
                 _translate_news_text_fa(original_title, session),
                 _translate_news_text_fa(original_summary, session),
+                _translate_news_text_fa(original_article, session) if original_article else asyncio.sleep(0, result=""),
             )
-            title_is_persian = bool(title_fa) and (
-                title_fa != original_title or bool(re.search(r"[\u0600-\u06FF]", title_fa))
-            )
-            summary_is_persian = (
-                not original_summary or (
-                    bool(summary_fa) and (
-                        summary_fa != original_summary or bool(re.search(r"[\u0600-\u06FF]", summary_fa))
-                    )
-                )
-            )
+
+            def translated_ok(original, translated):
+                if not original:
+                    return True
+                persian_chars = len(re.findall(r"[\u0600-\u06FF]", translated or ""))
+                return bool(translated) and (translated != original or persian_chars >= max(3, int(len(original) * 0.12)))
+
+            article_ok = bool(original_article) and translated_ok(original_article, article_fa)
+            article_status = "translated" if article_ok else ("partial_or_unavailable" if original_article else "summary_only")
             return {
                 **item,
                 "title_original": original_title,
                 "summary_original": original_summary,
                 "description_original": original_summary,
+                "article_text_original": original_article,
                 "title": title_fa,
                 "summary": summary_fa,
                 "description": summary_fa,
                 "title_fa": title_fa,
                 "summary_fa": summary_fa,
                 "description_fa": summary_fa,
-                "translation_status": "translated" if title_is_persian and summary_is_persian else "partial_or_unavailable",
+                "article_text_fa": article_fa,
+                "article_translation_status": article_status,
+                "translation_status": "translated" if translated_ok(original_title, title_fa) and translated_ok(original_summary, summary_fa) and (article_ok or not original_article) else "partial_or_unavailable",
             }
         return await asyncio.gather(*(translate_item(item) for item in items))
 
@@ -1374,7 +1381,10 @@ async def _fetch_news_feed(session, source, url):
     items = []
     for node in elements[:40]:
         title = _clean_news_text(_xml_child_text(node, "title"))
-        description = _clean_news_text(_xml_child_text(node, "description") or _xml_child_text(node, "summary") or _xml_child_text(node, "encoded"))
+        rss_full_content = _xml_child_text(node, "encoded") or _xml_child_text(node, "content")
+        description_raw = _xml_child_text(node, "description") or _xml_child_text(node, "summary") or rss_full_content
+        description = _clean_news_text(description_raw)
+        article_text = _clean_news_text(rss_full_content) if rss_full_content else ""
         link = _xml_child_text(node, "link")
         if not link:
             for child in list(node):
@@ -1384,7 +1394,7 @@ async def _fetch_news_feed(session, source, url):
         published = (_xml_child_text(node, "pubdate") or _xml_child_text(node, "published")
                      or _xml_child_text(node, "updated") or _xml_child_text(node, "date"))
         if title:
-            items.append({"title": title[:350], "summary": description[:900], "url": link,
+            items.append({"title": title[:350], "summary": description[:3000], "article_text": article_text[:12000], "url": link,
                           "published_at": _parse_news_time(published), "source": source})
     return items
 
