@@ -49,6 +49,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
@@ -864,6 +865,55 @@ private const val PAPER_RISK_USD = 10.0
 private const val PAPER_FEE_RATE = 0.0006
 private const val PAPER_SLIPPAGE = 0.0005
 
+private fun paperAccountId(context: Context): String {
+    val prefs = context.getSharedPreferences(PAPER_PREFS, Context.MODE_PRIVATE)
+    val existing = prefs.getString("account_id", null)
+    if (!existing.isNullOrBlank()) return existing
+    val created = UUID.randomUUID().toString()
+    prefs.edit().putString("account_id", created).apply()
+    return created
+}
+
+private fun paperTradeJson(t: PaperTrade): JSONObject = JSONObject()
+    .put("id", t.id).put("symbol", t.symbol).put("category", t.category)
+    .put("side", t.side).put("timeframe", t.timeframe).put("entry", t.entry)
+    .put("stop", t.stop).put("tp1", t.tp1).put("tp2", t.tp2)
+    .put("createdAt", t.createdAt).put("quantity", t.quantity)
+    .put("remaining", t.remaining).put("tp1Hit", t.tp1Hit)
+    .put("gross", t.gross).put("fees", t.fees).put("status", t.status)
+    .put("lastPrice", t.lastPrice).put("exitReason", t.exitReason)
+
+private fun paperTradeFromJson(o: JSONObject): PaperTrade? = try {
+    PaperTrade(o.getString("id"), o.getString("symbol"), o.getString("category"), o.getString("side"),
+        o.optString("timeframe", "15m"), o.getDouble("entry"), o.getDouble("stop"), o.getDouble("tp1"),
+        o.getDouble("tp2"), o.getLong("createdAt"), o.getDouble("quantity"), o.getDouble("remaining"),
+        o.optBoolean("tp1Hit"), o.optDouble("gross"), o.optDouble("fees"), o.optString("status", "OPEN"),
+        o.optDouble("lastPrice", o.getDouble("entry")), o.optString("exitReason", ""))
+} catch (_: Exception) { null }
+
+private fun fetchRemotePaperAccount(context: Context): JSONObject {
+    val accountId = URLEncoder.encode(paperAccountId(context), "UTF-8")
+    return JSONObject(http("GET", "$NEWS/api/paper/account?account_id=$accountId"))
+}
+
+private fun syncPaperTradesToBackend(context: Context, trades: List<PaperTrade>): JSONObject {
+    val arr = JSONArray()
+    trades.forEach { arr.put(paperTradeJson(it)) }
+    val body = JSONObject().put("account_id", paperAccountId(context)).put("trades", arr)
+    return JSONObject(http("POST", "$NEWS/api/paper/sync", body))
+}
+
+private fun restorePaperTradesFromBackend(context: Context): Boolean {
+    val local = readPaperTrades(context)
+    if (local.isNotEmpty()) return false
+    val remote = fetchRemotePaperAccount(context).optJSONArray("trades") ?: JSONArray()
+    val restored = (0 until remote.length()).mapNotNull { i ->
+        remote.optJSONObject(i)?.let { paperTradeFromJson(it) }
+    }
+    if (restored.isNotEmpty()) writePaperTrades(context, restored)
+    return restored.isNotEmpty()
+}
+
 private fun readPaperTrades(context: Context): MutableList<PaperTrade> {
     val raw = context.getSharedPreferences(PAPER_PREFS, Context.MODE_PRIVATE).getString("trades", "[]") ?: "[]"
     val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
@@ -916,6 +966,7 @@ private fun capturePaperSignal(context: Context, signal: Signal, category: Strin
         signal.target1, signal.target2, now, qty, qty, false, 0.0, entryFill * qty * PAPER_FEE_RATE,
         "OPEN", signal.entry, ""))
     writePaperTrades(context, trades)
+    try { syncPaperTradesToBackend(context, trades) } catch (_: Exception) { /* shown as unsynced in Paper Trading */ }
 }
 
 private fun paperExitFill(price: Double, side: String): Double =
@@ -970,13 +1021,18 @@ private fun paperNetPnl(t: PaperTrade): Double {
 }
 
 private fun paperPortfolioLines(context: Context): List<String> {
+    var restoredFromServer = false
+    if (readPaperTrades(context).isEmpty()) {
+        restoredFromServer = try { restorePaperTradesFromBackend(context) } catch (_: Exception) { false }
+    }
     val trades = readPaperTrades(context)
     if (trades.isEmpty()) return listOf(
         "حساب آزمایشی LBank • سرمایه آغازین: ۵۰۰ USDT",
         "ریسک برنامه‌ریزی‌شده هر معامله: ۱۰ USDT • حداکثر ۲ معامله باز",
         "کارمزد هر سمت: ۰٫۰۶٪ • لغزش قیمت هر سمت: ۰٫۰۵٪",
         "هنوز سیگنال واجد شرایطی برای ثبت آزمایشی پیدا نشده است.",
-        "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود."
+        "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود.",
+        try { val remote = fetchRemotePaperAccount(context); "ذخیره دائمی سرور فعال • ${remote.optInt(\"total_trades\")} معامله ثبت‌شده" } catch (_: Exception) { "اتصال به دفتر دائمی سرور هنوز تأیید نشده است." }
     )
     val prices = mutableMapOf<String, Double>()
     val errors = ArrayList<String>()
@@ -996,6 +1052,12 @@ private fun paperPortfolioLines(context: Context): List<String> {
         if (live != null) updatePaperTrade(t, live) else t
     }
     writePaperTrades(context, updated)
+    val remoteSyncStatus = try {
+        val remote = syncPaperTradesToBackend(context, updated)
+        "ذخیره دائمی سرور: تأیید شد • ${remote.optInt(\"total_trades\")} معامله ثبت‌شده"
+    } catch (e: Exception) {
+        "هشدار: همگام‌سازی دفتر دائمی انجام نشد؛ داده محلی حفظ شده است (${e.message ?: \"خطای شبکه\"})."
+    }
 
     val openTrades = updated.filter { it.status == "OPEN" }
     val closedTrades = updated.filter { it.status == "CLOSED" }.sortedBy { it.createdAt }
@@ -1032,7 +1094,8 @@ private fun paperPortfolioLines(context: Context): List<String> {
         "Profit Factor: $profitFactor • حداکثر افت سرمایه تحقق‌یافته: ${"%.2f".format(Locale.US, maxDrawdown)}٪",
         "ریسک برنامه‌ریزی‌شده هر معامله: ۱۰ USDT • سقف ریسک اسمی هم‌زمان: ۲۰ USDT",
         "کارمزد هر سمت: ۰٫۰۶٪ • لغزش قیمت هر سمت: ۰٫۰۵٪",
-        "قیمت‌ها از تیکرهای LBank دریافت می‌شوند؛ این حساب شبیه‌سازی است و سفارش واقعی ارسال نمی‌کند."
+        "قیمت‌ها از تیکرهای LBank دریافت می‌شوند؛ این حساب شبیه‌سازی است و سفارش واقعی ارسال نمی‌کند.",
+        remoteSyncStatus + if (restoredFromServer) " • سوابق از سرور بازیابی شد" else ""
     )
     if (closedTrades.isEmpty()) lines.add("برای ارزیابی نرخ برد و Profit Factor هنوز معامله بسته‌شده کافی وجود ندارد.")
     if (errors.isNotEmpty()) lines.add("هشدار دریافت قیمت؛ برخی پوزیشن‌ها با آخرین قیمت ذخیره‌شده نمایش داده می‌شوند: " + errors.joinToString("؛ "))
