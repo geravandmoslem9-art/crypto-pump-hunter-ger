@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from math import isfinite
 import html
 from html.parser import HTMLParser
 from urllib.parse import urlparse
