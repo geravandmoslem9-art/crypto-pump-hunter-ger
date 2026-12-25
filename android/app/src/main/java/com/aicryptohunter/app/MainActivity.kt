@@ -11,6 +11,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +39,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -656,8 +664,74 @@ private fun postSmartAlert(context: Context, enabled: Boolean, title: String, bo
     } catch (_: SecurityException) { }
 }
 
+private const val SMART_ALERT_WORK_NAME = "crypto_hunter_smart_alert_monitor"
+
+private fun scheduleSmartAlertMonitoring(context: Context, enabled: Boolean) {
+    val workManager = WorkManager.getInstance(context.applicationContext)
+    if (!enabled) {
+        workManager.cancelUniqueWork(SMART_ALERT_WORK_NAME)
+        return
+    }
+    val constraints = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+    val request = PeriodicWorkRequestBuilder<SmartAlertWorker>(15, TimeUnit.MINUTES)
+        .setConstraints(constraints)
+        .build()
+    workManager.enqueueUniquePeriodicWork(
+        SMART_ALERT_WORK_NAME,
+        ExistingPeriodicWorkPolicy.UPDATE,
+        request
+    )
+}
+
+class SmartAlertWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val prefs = applicationContext.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("enabled", false)) return Result.success()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            applicationContext.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+        ) return Result.success()
+
+        return try {
+            ensureSmartAlertChannel(applicationContext)
+            withContext(Dispatchers.IO) {
+                listOf("linear", "spot").forEach { category ->
+                    val report = scanAll(category, "15m")
+                    report.signals.filter { it.qualified && it.score >= MIN_SIGNAL_SCORE }.forEach { signal ->
+                        val sideFa = if (signal.side == "LONG") "لانگ" else "شورت"
+                        postSmartAlert(
+                            applicationContext, true,
+                            "فرصت معتبر \${if (category == "linear") "فیوچرز" else "اسپات"} • \${signal.symbol}",
+                            "$sideFa • امتیاز \${signal.score} از ۱۰۰ • ورود \${fmt(signal.entry)} • حدضرر \${fmt(signal.stop)} • هدف اول \${fmt(signal.target1)}",
+                            "signal:$category:\${signal.symbol}:\${signal.side}:\${signal.score}:\${signal.entry}:\${signal.stop}"
+                        )
+                    }
+                    report.articles.filter { articleMatches(it, breakingNewsTerms) }.forEach { article ->
+                        postSmartAlert(
+                            applicationContext, true,
+                            "خبر فوری رمزارز • ترجمه فارسی",
+                            "\${article.title} • \${article.description.take(500)} • منبع: \${article.source}",
+                            "breaking:\${article.url.ifBlank { article.originalTitle }}"
+                        )
+                    }
+                }
+            }
+            Result.success()
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); ensureSmartAlertChannel(this); setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ensureSmartAlertChannel(this)
+        val enabled = getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)
+        scheduleSmartAlertMonitoring(this, enabled)
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } }
+    }
 }
 
 @Composable
@@ -759,7 +833,7 @@ private fun HunterScreen() {
     LaunchedEffect(autoRefresh, tab, timeframe) {
         if (autoRefresh) {
             while (true) {
-                delay(if (tab <= 1) 180_000L else 90_000L)
+                delay(300_000L)
                 if (!busy) refresh()
             }
         }
@@ -799,7 +873,7 @@ private fun HunterScreen() {
                 Spacer(Modifier.width(6.dp))
                 Text("پایش خودکار",style=MaterialTheme.typography.bodySmall)
             }
-            Text(if(autoRefresh) "فعال • هر ۶۰ تا ۱۲۰ ثانیه" else "دریافت دستی",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+            Text(if(autoRefresh) "فعال • هر ۵ دقیقه هنگام بازبودن برنامه" else "دریافت دستی",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=14.dp), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -812,6 +886,7 @@ private fun HunterScreen() {
                 ) (context as? MainActivity)?.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7101)
                 smartAlerts=enabled
                 context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).edit().putBoolean("enabled",enabled).apply()
+                scheduleSmartAlertMonitoring(context, enabled)
             })
         }
         OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,placeholder={Text("جست‌وجو در نماد، خبر یا آدرس...")},leadingIcon={Text("⌕")})
