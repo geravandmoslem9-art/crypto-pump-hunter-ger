@@ -1658,7 +1658,24 @@ private fun HunterScreen() {
                 cachedLines[tab] = lines
                 lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
                 status = "به‌روزرسانی شد • "+lines.size+" مورد"
-            } catch(e:Exception) { status="خطا: "+(e.message ?: "نامشخص"); lines=listOf(status) }
+            } catch(e:Exception) {
+                val chain = generateSequence<Throwable>(e) { it.cause }.take(5).toList()
+                val root = chain.last()
+                val detail = when {
+                    chain.any { it is java.net.UnknownHostException } ->
+                        "نام دامنه سرور در DNS گوشی پیدا نشد؛ اینترنت/DNS یا فیلترشکن را بررسی کن."
+                    chain.any { it is java.net.SocketTimeoutException } ->
+                        "اتصال برقرار شد اما سرور در زمان مجاز پاسخ نداد؛ دوباره تلاش کن."
+                    chain.any { it is javax.net.ssl.SSLException } ->
+                        "خطای ارتباط امن SSL رخ داد؛ تاریخ و ساعت گوشی و شبکه را بررسی کن."
+                    chain.any { it is java.net.ConnectException } ->
+                        "ارتباط با سرور برقرار نشد؛ شبکه یا دسترسی به Railway را بررسی کن."
+                    else -> (e.localizedMessage ?: root.localizedMessage ?: root.javaClass.simpleName)
+                        .takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                }
+                status = "خطا: $detail"
+                lines = listOf(status, "جزئیات فنی: ${e.javaClass.simpleName} • علت ریشه‌ای: ${root.javaClass.simpleName}")
+            }
             busy=false
         }
     }
