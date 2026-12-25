@@ -650,8 +650,10 @@ private fun postSmartAlert(context: Context, enabled: Boolean, title: String, bo
     if (!enabled) return
     if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return
     val prefs = context.getSharedPreferences("smart_alert_history", Context.MODE_PRIVATE)
-    val key = "sent_" + eventKey.hashCode().toString()
-    if (prefs.getBoolean(key, false)) return
+    val key = "sent_v2_" + eventKey.hashCode().toString()
+    val now = System.currentTimeMillis()
+    val lastSentAt = prefs.getLong(key, 0L)
+    if (lastSentAt > 0L && now - lastSentAt < 4 * 60 * 60 * 1000L) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, SMART_ALERT_CHANNEL) else Notification.Builder(context)
     val notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -660,7 +662,7 @@ private fun postSmartAlert(context: Context, enabled: Boolean, title: String, bo
         .setAutoCancel(true).setPriority(Notification.PRIORITY_HIGH).build()
     try {
         manager.notify(key.hashCode(), notification)
-        prefs.edit().putBoolean(key, true).apply()
+        prefs.edit().putLong(key, now).apply()
     } catch (_: SecurityException) { }
 }
 
@@ -702,17 +704,17 @@ class SmartAlertWorker(appContext: Context, params: WorkerParameters) : Coroutin
                         val sideFa = if (signal.side == "LONG") "لانگ" else "شورت"
                         postSmartAlert(
                             applicationContext, true,
-                            "فرصت معتبر \${if (category == "linear") "فیوچرز" else "اسپات"} • \${signal.symbol}",
-                            "$sideFa • امتیاز \${signal.score} از ۱۰۰ • ورود \${fmt(signal.entry)} • حدضرر \${fmt(signal.stop)} • هدف اول \${fmt(signal.target1)}",
-                            "signal:$category:\${signal.symbol}:\${signal.side}:\${signal.score}:\${signal.entry}:\${signal.stop}"
+                            "فرصت معتبر ${if (category == "linear") "فیوچرز" else "اسپات"} • ${signal.symbol}",
+                            "$sideFa • امتیاز ${signal.score} از ۱۰۰ • ورود ${fmt(signal.entry)} • حدضرر ${fmt(signal.stop)} • هدف اول ${fmt(signal.target1)}",
+                            "signal:$category:${signal.symbol}:${signal.side}"
                         )
                     }
                     report.articles.filter { articleMatches(it, breakingNewsTerms) }.forEach { article ->
                         postSmartAlert(
                             applicationContext, true,
                             "خبر فوری رمزارز • ترجمه فارسی",
-                            "\${article.title} • \${article.description.take(500)} • منبع: \${article.source}",
-                            "breaking:\${article.url.ifBlank { article.originalTitle }}"
+                            "${article.title} • ${article.description.take(500)} • منبع: ${article.source}",
+                            "breaking:${article.url.ifBlank { article.originalTitle }}"
                         )
                     }
                 }
@@ -744,7 +746,7 @@ private fun HunterScreen() {
     var query by remember { mutableStateOf("") }
     var symbolInput by remember { mutableStateOf("BTC") }
     var manualCategory by remember { mutableStateOf("linear") }
-    var autoRefresh by remember { mutableStateOf(false) }
+    var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
     val cachedLines = remember { mutableStateMapOf<Int, List<String>>() }
@@ -885,6 +887,7 @@ private fun HunterScreen() {
                     context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
                 ) (context as? MainActivity)?.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7101)
                 smartAlerts=enabled
+                autoRefresh=enabled
                 context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).edit().putBoolean("enabled",enabled).apply()
                 scheduleSmartAlertMonitoring(context, enabled)
             })
