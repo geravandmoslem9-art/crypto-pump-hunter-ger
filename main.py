@@ -474,8 +474,8 @@ async def backtest_strategy(request: StrategyBacktestRequest):
         raise HTTPException(400, "category must be spot or linear")
     if timeframe not in {"1h", "4h"}:
         raise HTTPException(400, "strategy backtest timeframe must be 1h or 4h")
-    if request.limit < 100 or request.limit > 1000:
-        raise HTTPException(400, "limit must be between 100 and 1000")
+    if request.limit < 100 or request.limit > 5000:
+        raise HTTPException(400, "limit must be between 100 and 5000")
     raw_symbol = request.symbol.strip()
     if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
         raise HTTPException(400, "invalid symbol")
@@ -517,7 +517,7 @@ class WalkForwardBacktestRequest(BaseModel):
     category: str = "linear"
     timeframe: str = "4h"
     risk_usdt: float = RISK_USDT_DEFAULT
-    limit: int = 1000
+    limit: int = 3000
     folds: int = 3
     fee_rate: float = 0.0006
     slippage_rate: float = 0.0005
