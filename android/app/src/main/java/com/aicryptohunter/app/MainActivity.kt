@@ -121,6 +121,43 @@ private fun fetchBackendWhaleLines(baseUrl: String): List<String> {
     return result
 }
 
+private fun fetchBackendDerivativesLines(baseUrl: String, symbol: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val asset = symbol.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+        .removeSuffix("USDT").ifBlank { "BTC" }
+    val root = JSONObject(http("GET", "$clean/api/derivatives/metrics?symbol=$asset&limit=25"))
+    val rows = root.optJSONArray("markets") ?: JSONArray()
+    val result = mutableListOf<String>()
+    result += "تحلیل مشتقات فیوچرز LBank • $asset • ${root.optString("generated_at")}"
+    if (!root.optBoolean("ok", false) || rows.length() == 0) {
+        result += "داده مشتقات برای این نماد در دسترس نیست: ${root.optString("status", "unavailable")}"
+        result += root.optString("message").takeIf { it.isNotBlank() } ?: "ممکن است نماد در فهرست بازارهای نقدشونده نباشد یا سرویس عمومی موقتاً پاسخ ندهد."
+        return result
+    }
+    for (i in 0 until rows.length()) {
+        val x = rows.optJSONObject(i) ?: continue
+        val rate = if (x.isNull("funding_rate")) null else number(x, "funding_rate")
+        val ratePct = number(x, "funding_rate_pct")
+        val fundingText = if (rate == null) "ناموجود" else String.format(Locale.US, "%+.4f%%", ratePct)
+        val fundingMeaning = when (x.optString("funding_context")) {
+            "positive_funding_longs_pay" -> "فاندینگ مثبت؛ لانگ‌ها به شورت‌ها پرداخت می‌کنند"
+            "positive_extreme_long_crowding_watch" -> "فاندینگ مثبتِ بالا؛ احتمال ازدحام لانگ‌ها، هشدار ریسک"
+            "negative_funding_shorts_pay" -> "فاندینگ منفی؛ شورت‌ها به لانگ‌ها پرداخت می‌کنند"
+            "negative_extreme_short_crowding_watch" -> "فاندینگ منفیِ بالا؛ احتمال ازدحام شورت‌ها، هشدار ریسک"
+            "near_neutral" -> "فاندینگ نزدیک خنثی"
+            else -> "فاندینگ ناموجود"
+        }
+        val oiAvailable = x.optBoolean("open_interest_available", false)
+        val oiText = if (oiAvailable) String.format(Locale.US, "%.4f قرارداد/واحد", number(x, "open_interest_contracts")) else "ناموجود"
+        val mark = if (x.isNull("mark_price")) "ناموجود" else fmt(number(x, "mark_price"))
+        val index = if (x.isNull("index_price")) "ناموجود" else fmt(number(x, "index_price"))
+        result += "${x.optString("normalized_symbol", x.optString("symbol"))}\nفاندینگ: $fundingText • ${x.optInt("funding_interval_hours")} ساعت\n$fundingMeaning\nOpen Interest: $oiText\nMark: $mark • Index: $index\nگردش ۲۴ساعته: ${usd(number(x, "turnover24"))}"
+    }
+    result += "نکته: Open Interest فقط مقدار لحظه‌ای گزارش‌شده است؛ به‌تنهایی جهت خرید/فروش یا تغییر OI را نشان نمی‌دهد و به‌صورت دلار فرض نشده است. فاندینگ نیز باید همراه قیمت، حجم و ساختار بازار تفسیر شود؛ این داده‌ها به‌تنهایی سیگنال نیستند."
+    return result
+}
+
 private fun fetchBackendOnchainLines(baseUrl: String, symbol: String): List<String> {
     val clean = baseUrl.trim().trimEnd('/')
     require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
@@ -1311,7 +1348,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1382,6 +1419,7 @@ private fun HunterScreen() {
                         10 -> paperPortfolioLines(context)
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
                         12 -> fetchBackendSourceLines(backendUrl)
+                        13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
@@ -1524,6 +1562,7 @@ private fun HunterScreen() {
                         4 -> "خبرهای لیست‌شدن، به‌روزرسانی پروژه‌ها، همکاری‌ها و صرافی‌ها."
                         5 -> "هشدارهای فوری امنیتی، هک، توقف خدمات و رویدادهای پرریسک."
                         6 -> "رویدادهای بزرگ خرید/فروش و جابه‌جایی؛ نه ادعای شناسایی قطعی کیف‌پول نهنگ."
+                        13 -> "فاندینگ، Open Interest، قیمت Mark و Index قراردادهای دائمی LBank؛ با تفسیر فارسی و اعلام صریح داده‌های ناموجود."
                         7 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
                         8 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
                         10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
@@ -1556,8 +1595,8 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,2,6,9,10,11,12).forEach { i ->
-                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕","▤","▥")[i])},label={Text(tabs[i],maxLines=1)})
+            listOf(0,1,2,6,9,10,11,13).forEach { i ->
+                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕","▤","▥","⌁","⇄")[i])},label={Text(tabs[i],maxLines=1)})
             }
         }
     }
