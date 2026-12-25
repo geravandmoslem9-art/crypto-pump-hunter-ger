@@ -1,4 +1,4 @@
-"""Historical strategy backtest for LBank OHLCV candles. Paper-only; no orders."""
+"""Historical LBank strategy backtest. Conservative filters; paper-only execution."""
 from __future__ import annotations
 
 from math import isfinite
@@ -24,12 +24,42 @@ def _rsi(values: list[float], period: int = 14) -> float:
     return 100.0 - 100.0 / (1.0 + gains / losses)
 
 
+def _true_ranges(rows: list[list[float]]) -> list[float]:
+    return [
+        max(current[2] - current[3], abs(current[2] - previous[4]),
+            abs(current[3] - previous[4]))
+        for previous, current in zip(rows, rows[1:])
+    ]
+
+
 def _atr(rows: list[list[float]], period: int = 14) -> float:
-    tr = []
-    for previous, current in zip(rows, rows[1:]):
-        tr.append(max(current[2] - current[3], abs(current[2] - previous[4]),
-                      abs(current[3] - previous[4])))
+    tr = _true_ranges(rows)
     return sum(tr[-period:]) / period
+
+
+def _adx(rows: list[list[float]], period: int = 14) -> float:
+    """Simple rolling ADX approximation from completed OHLC candles."""
+    if len(rows) < period * 2 + 1:
+        return 0.0
+    trs, plus_dm, minus_dm = [], [], []
+    for previous, current in zip(rows, rows[1:]):
+        up = current[2] - previous[2]
+        down = previous[3] - current[3]
+        plus_dm.append(up if up > down and up > 0 else 0.0)
+        minus_dm.append(down if down > up and down > 0 else 0.0)
+        trs.append(max(current[2] - current[3], abs(current[2] - previous[4]),
+                       abs(current[3] - previous[4])))
+    dx = []
+    for end in range(period, len(trs) + 1):
+        tr_sum = sum(trs[end - period:end])
+        if tr_sum <= 0:
+            dx.append(0.0)
+            continue
+        plus_di = 100.0 * sum(plus_dm[end - period:end]) / tr_sum
+        minus_di = 100.0 * sum(minus_dm[end - period:end]) / tr_sum
+        denominator = plus_di + minus_di
+        dx.append(100.0 * abs(plus_di - minus_di) / denominator if denominator else 0.0)
+    return sum(dx[-period:]) / min(period, len(dx)) if dx else 0.0
 
 
 def run_strategy_backtest(
@@ -37,34 +67,47 @@ def run_strategy_backtest(
     risk_usdt: float = 10.0, fee_rate: float = 0.0006,
     slippage_rate: float = 0.0005,
 ) -> dict[str, Any]:
-    """EMA20/50 trend + RSI + relative-volume strategy, next-open entries.
+    """Trend-strength + pullback-momentum + volume strategy.
 
-    Uses 1.2 ATR stops, exits half at 1R and half at 2R. If stop and target
-    are both touched in one OHLC candle, stop is assumed first.
+    Entry is at the next candle open. Filters require aligned EMA20/50 trend,
+    a rising/falling EMA20, ADX >= 18, directional RSI and relative volume >= 1.3.
+    Stop is 1.5 ATR (minimum 0.3%); half exits at 1R and half at 2R.
+    After TP1, the remaining half's stop moves to entry on subsequent candles.
+    A position is time-closed after 36 candles. If stop and target share a candle,
+    stop is assumed first. This is a fixed research rule, not an optimized promise.
     """
     if not isfinite(risk_usdt) or risk_usdt <= 0:
         raise ValueError("risk_usdt must be positive and finite")
     if len(candles) < 80:
         raise ValueError("at least 80 candles are required")
+    if not isfinite(fee_rate) or not isfinite(slippage_rate) or fee_rate < 0 or slippage_rate < 0:
+        raise ValueError("fee_rate and slippage_rate must be finite and non-negative")
     rows = sorted(candles, key=lambda x: int(x[0]))
     trades: list[dict[str, Any]] = []
     i = 60
+    max_hold_bars = 36
+
     while i < len(rows) - 1:
         history = rows[:i + 1]
         closes = [float(x[4]) for x in history]
         volumes = [float(x[5]) for x in history]
         fast = _ema(closes[-60:], 20)
         slow = _ema(closes[-60:], 50)
+        fast_previous = _ema(closes[-61:-1], 20)
         strength = _rsi(closes[-30:])
+        trend_strength = _adx(history[-60:])
         average_volume = sum(volumes[-21:-1]) / 20
         volume_ratio = volumes[-1] / average_volume if average_volume > 0 else 0.0
-        if volume_ratio < 1.2:
+        signal_close = closes[-1]
+
+        if trend_strength < 18.0 or volume_ratio < 1.3:
             i += 1
             continue
+
         direction = None
-        if fast > slow and 52 <= strength <= 68:
+        if fast > slow and fast > fast_previous and signal_close > fast and 52 <= strength <= 66:
             direction = "LONG"
-        elif fast < slow and 32 <= strength <= 48:
+        elif fast < slow and fast < fast_previous and signal_close < fast and 34 <= strength <= 48:
             direction = "SHORT"
         if direction is None:
             i += 1
@@ -74,17 +117,25 @@ def run_strategy_backtest(
         entry_bar = rows[i + 1]
         entry = float(entry_bar[1])
         volatility = _atr(history[-16:])
-        distance = max(volatility * 1.2, entry * 0.0025)
+        distance = max(volatility * 1.5, entry * 0.003)
+        stop_pct = distance / entry
+        if stop_pct > 0.015:
+            i += 1
+            continue
+
         stop = entry - distance if direction == "LONG" else entry + distance
         tp1 = entry + distance if direction == "LONG" else entry - distance
         tp2 = entry + 2 * distance if direction == "LONG" else entry - 2 * distance
+        active_stop = stop
         entry_fill = entry * (1 + slippage_rate if direction == "LONG" else 1 - slippage_rate)
-        stop_fill = stop * (1 - slippage_rate if direction == "LONG" else 1 + slippage_rate)
-        gross_loss_per_unit = (entry_fill - stop_fill) if direction == "LONG" else (stop_fill - entry_fill)
-        loss_per_unit_with_costs = gross_loss_per_unit + (entry_fill + stop_fill) * fee_rate
+        initial_stop_fill = stop * (1 - slippage_rate if direction == "LONG" else 1 + slippage_rate)
+        gross_loss_per_unit = ((entry_fill - initial_stop_fill) if direction == "LONG"
+                               else (initial_stop_fill - entry_fill))
+        loss_per_unit_with_costs = gross_loss_per_unit + (entry_fill + initial_stop_fill) * fee_rate
         if loss_per_unit_with_costs <= 0:
             i += 1
             continue
+
         quantity = risk_usdt / loss_per_unit_with_costs
         remaining = quantity
         gross = 0.0
@@ -92,30 +143,40 @@ def run_strategy_backtest(
         tp1_done = False
         exit_reason = "end_of_data"
         exit_ts = int(rows[-1][0])
-        last_index = len(rows) - 1
+        last_index = min(len(rows) - 1, i + max_hold_bars)
 
-        for j in range(i + 1, len(rows)):
+        def close(qty: float, price: float) -> None:
+            nonlocal remaining, gross, fees
+            qty = min(qty, remaining)
+            if qty <= 0:
+                return
+            fill = price * (1 - slippage_rate if direction == "LONG" else 1 + slippage_rate)
+            gross += ((fill - entry_fill) if direction == "LONG" else (entry_fill - fill)) * qty
+            fees += fill * qty * fee_rate
+            remaining -= qty
+
+        end_index = min(len(rows), i + 1 + max_hold_bars)
+        for j in range(i + 1, end_index):
             bar = rows[j]
             high, low = float(bar[2]), float(bar[3])
-            stop_hit = low <= stop if direction == "LONG" else high >= stop
+            stop_hit = low <= active_stop if direction == "LONG" else high >= active_stop
             first_hit = high >= tp1 if direction == "LONG" else low <= tp1
             second_hit = high >= tp2 if direction == "LONG" else low <= tp2
 
-            def close(qty: float, price: float):
-                nonlocal remaining, gross, fees
-                qty = min(qty, remaining)
-                fill = price * (1 - slippage_rate if direction == "LONG" else 1 + slippage_rate)
-                gross += ((fill - entry_fill) if direction == "LONG" else (entry_fill - fill)) * qty
-                fees += fill * qty * fee_rate
-                remaining -= qty
-
+            # Conservative OHLC assumption: stop wins if both stop and target touched.
             if stop_hit:
-                close(remaining, stop)
-                exit_reason, exit_ts, last_index = "stop_loss", int(bar[0]), j
+                close(remaining, active_stop)
+                exit_reason, exit_ts, last_index = (
+                    "break_even_after_tp1" if tp1_done else "stop_loss", int(bar[0]), j
+                )
                 break
+
             if not tp1_done and first_hit:
                 close(quantity * 0.5, tp1)
                 tp1_done = True
+                # This stop applies from the next candle; same-candle ordering is unknown.
+                active_stop = entry
+
             if tp1_done and remaining > quantity * 1e-10 and second_hit:
                 close(remaining, tp2)
                 exit_reason, exit_ts, last_index = "take_profit_2", int(bar[0]), j
@@ -123,6 +184,13 @@ def run_strategy_backtest(
             if remaining <= quantity * 1e-10:
                 exit_reason, exit_ts, last_index = "take_profit_2", int(bar[0]), j
                 break
+        else:
+            if end_index < len(rows):
+                last_index = end_index - 1
+                exit_reason = "time_exit"
+            else:
+                last_index = len(rows) - 1
+                exit_reason = "end_of_data"
 
         if remaining > quantity * 1e-10:
             close(remaining, float(rows[last_index][4]))
@@ -132,12 +200,13 @@ def run_strategy_backtest(
             "symbol": symbol, "direction": direction,
             "signal_time_ms": int(signal[0]), "entry_time_ms": int(entry_bar[0]),
             "exit_time_ms": exit_ts, "entry_price": entry_fill,
-            "stop_loss": stop, "take_profit_1": tp1, "take_profit_2": tp2,
+            "stop_loss": stop, "active_stop_after_tp1": entry,
+            "take_profit_1": tp1, "take_profit_2": tp2,
             "risk_budget_usdt": risk_usdt, "gross_pnl_usdt": gross,
             "fees_usdt": fees, "net_pnl_usdt": net,
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "volume_ratio": round(volume_ratio, 3), "rsi": round(strength, 2),
-            "execution": "paper_only",
+            "adx": round(trend_strength, 2), "execution": "paper_only",
         })
         i = max(last_index + 1, i + 1)
 
@@ -145,14 +214,15 @@ def run_strategy_backtest(
     return {
         "symbol": symbol, "timeframe": timeframe, "candles_used": len(rows),
         "period_start_ms": int(rows[0][0]), "period_end_ms": int(rows[-1][0]),
-        "strategy": "EMA20/50 trend + RSI 14 + relative volume >= 1.2; next-candle open entry; 1.2 ATR stop; 50% at 1R and 50% at 2R",
+        "strategy": "EMA20/50 aligned and EMA20 slope; ADX>=18; RSI 52-66 LONG / 34-48 SHORT; relative volume>=1.3; next-open entry; 1.5 ATR stop; half at 1R, remainder at 2R or break-even stop; max 36 bars",
         "risk_usdt_per_trade": risk_usdt, "trades": trades, "stats": stats,
         "execution": "paper_only_no_orders_sent",
         "limitations": [
             "OHLC candle simulation; stop is assumed first if stop and target occur in the same candle.",
+            "After TP1, break-even stop is applied only from the following candle.",
             "Fees and slippage are estimates and may differ from actual fills.",
-            "A 1000-candle 4h history is about five and a half months; actual available history may be shorter.",
-            "This strategy is a research baseline, not a validated profit guarantee.",
+            "This is a fixed rule set; it has not been optimized or proven profitable.",
+            "Repeat across multiple symbols and market regimes before considering any live use.",
         ],
     }
 
