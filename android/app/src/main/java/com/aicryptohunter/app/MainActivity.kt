@@ -702,7 +702,7 @@ private fun capturePaperSignal(context: Context, signal: Signal, category: Strin
     if (!valid) return
     val trades = readPaperTrades(context)
     if (trades.any { it.status == "OPEN" && it.symbol == signal.symbol && it.category == category && it.side == signal.side }) return
-    if (trades.count { it.status == "OPEN" } >= 20) return
+    if (trades.count { it.status == "OPEN" } >= 2) return
     val entryFill = signal.entry * if (signal.side == "LONG") (1.0 + PAPER_SLIPPAGE) else (1.0 - PAPER_SLIPPAGE)
     val stopFill = signal.stop * if (signal.side == "LONG") (1.0 - PAPER_SLIPPAGE) else (1.0 + PAPER_SLIPPAGE)
     val grossLossPerUnit = if (signal.side == "LONG") entryFill - stopFill else stopFill - entryFill
