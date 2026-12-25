@@ -213,6 +213,23 @@ private fun fetchBackendOnchainLines(baseUrl: String, symbol: String): List<Stri
     return result
 }
 
+private fun describeNetworkError(error: Throwable): String {
+    val chain = generateSequence<Throwable>(error) { it.cause }.take(6).toList()
+    val root = chain.lastOrNull() ?: error
+    return when {
+        chain.any { it is java.net.UnknownHostException } ->
+            "DNS: نام دامنه سرور پیدا نشد؛ اتصال اینترنت یا DNS گوشی را بررسی کن."
+        chain.any { it is java.net.SocketTimeoutException } ->
+            "Timeout: سرور در مهلت مقرر پاسخ نداد؛ دوباره تلاش کن."
+        chain.any { it is javax.net.ssl.SSLException } ->
+            "SSL: ارتباط امن برقرار نشد؛ تاریخ و ساعت گوشی و شبکه را بررسی کن."
+        chain.any { it is java.net.ConnectException } ->
+            "اتصال به سرور برقرار نشد؛ شبکه یا دسترسی به سرویس را بررسی کن."
+        else -> (error.localizedMessage ?: root.localizedMessage)
+            ?.takeIf { it.isNotBlank() } ?: "خطای ${root.javaClass.simpleName}"
+    }
+}
+
 private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://crypto-hunter-api-production.up.railway.app"
 private const val WHALES = "https://api.blockmetric.io"
@@ -722,7 +739,7 @@ private fun orderBookQuality(symbol: String, category: String): Pair<Boolean, St
             if (stale) "؛ دفتر سفارش قدیمی" else ""
         Pair(valid, if (valid) "دفتر سفارش تأیید شد: $detail" else "فیلتر نقدشوندگی رد شد: $detail")
     } catch (e: Exception) {
-        Pair(false, "دفتر سفارش/عمق قابل‌تأیید نیست؛ سیگنال به واچ‌لیست محدود شد (${e.message ?: "خطای نامشخص"})")
+        Pair(false, "دفتر سفارش/عمق قابل‌تأیید نیست؛ سیگنال به واچ‌لیست محدود شد (${describeNetworkError(e)})")
     }
 }
 
@@ -736,14 +753,14 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
         whaleEvents = fetchWhales()
         whaleStatus = "${whaleEvents.size} رویداد دریافت شد (Blockmetric)"
     } catch (e: Exception) {
-        whaleStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"
+        whaleStatus = "ناموفق: ${describeNetworkError(e)}"
         errors.add("نهنگ‌ها: $whaleStatus")
     }
     try {
         articles = fetchNews()
         newsStatus = "${articles.size} خبر دریافت شد (منبع خبری عمومی)"
     } catch (e: Exception) {
-        newsStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"
+        newsStatus = "ناموفق: ${describeNetworkError(e)}"
         errors.add("اخبار: $newsStatus")
     }
     // Load the exchange's canonical instrument catalogue so spot symbols retain their real quote asset.
@@ -840,7 +857,7 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
                 results.add(enriched.copy(qualified = qualified, decisionReason = decision))
             }
         } catch (e: Exception) {
-            if (errors.size < 30) errors.add("$symbol: ${e.message ?: "خطای تحلیل"}")
+            if (errors.size < 30) errors.add("$symbol: ${describeNetworkError(e)}")
         }
     }
     val marketLabel = if (category == "spot") "اسپات" else "فیوچرز"
@@ -1049,7 +1066,7 @@ private fun paperPortfolioLines(context: Context): List<String> {
                 val price = number(row, "c", "last", "lastPrice", "price")
                 if (symbol.isNotBlank() && price > 0.0) prices["$category:$symbol"] = price
             }
-        } catch (e: Exception) { errors.add("$category: ${e.message ?: "داده ناموجود"}") }
+        } catch (e: Exception) { errors.add("$category: ${describeNetworkError(e)}") }
     }
     val updated = trades.map { t ->
         val live = prices["${t.category}:${compactSymbol(t.symbol)}"]
@@ -1061,7 +1078,7 @@ private fun paperPortfolioLines(context: Context): List<String> {
         val remoteCount = remote.optInt("total_trades")
         "ذخیره دائمی سرور: تأیید شد • $remoteCount معامله ثبت‌شده"
     } catch (e: Exception) {
-        val errorText = e.message ?: "خطای شبکه"
+        val errorText = describeNetworkError(e)
         "هشدار: همگام‌سازی دفتر دائمی انجام نشد؛ داده محلی حفظ شده است ($errorText)."
     }
 
@@ -1432,12 +1449,12 @@ private fun analyzeOneAsset(raw: String, category: String, timeframe: String): L
         val w = whaleScore(baseAsset(symbol), fetchWhales())
         out.add("نهنگ‌ها: " + (w.first?.toString() ?: "داده مرتبط موجود نیست"))
         out.addAll(w.second)
-    } catch (e: Exception) { out.add("داده نهنگ: " + (e.message ?: "ناموجود")) }
+    } catch (e: Exception) { out.add("داده نهنگ: " + (describeNetworkError(e))) }
     try {
         val n = newsScore(baseAsset(symbol), fetchNews())
         out.add("اخبار مرتبط: " + (n.first?.toString() ?: "خبر مرتبط پیدا نشد"))
         out.addAll(n.second)
-    } catch (e: Exception) { out.add("اخبار: " + (e.message ?: "ناموجود")) }
+    } catch (e: Exception) { out.add("اخبار: " + (describeNetworkError(e))) }
     out.add("تحلیل آزمایشی است؛ پیش از معامله واقعی، در Paper Trading اعتبارسنجی شود.")
     return out
 }
