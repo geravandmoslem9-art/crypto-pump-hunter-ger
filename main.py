@@ -5,6 +5,8 @@ import os
 import re
 import time
 import html
+from html.parser import HTMLParser
+from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
@@ -1138,6 +1140,82 @@ def _clean_news_text(value):
     value = html.unescape(str(value or ""))
     value = re.sub(r"<[^>]*>", " ", value)
     return re.sub(r"\s+", " ", value).strip()
+
+
+class _ArticleTextParser(HTMLParser):
+    """Extract article paragraphs while skipping navigation and executable content."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.article_depth = 0
+        self.skip_depth = 0
+        self.paragraph_depth = 0
+        self.current = []
+        self.article_paragraphs = []
+        self.fallback_paragraphs = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in ("script", "style", "nav", "footer", "header", "aside", "noscript", "svg"):
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag == "article":
+            self.article_depth += 1
+        if tag == "p":
+            self.paragraph_depth += 1
+            self.current = []
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in ("script", "style", "nav", "footer", "header", "aside", "noscript", "svg") and self.skip_depth:
+            self.skip_depth -= 1
+            return
+        if self.skip_depth:
+            return
+        if tag == "p" and self.paragraph_depth:
+            paragraph = re.sub(r"\s+", " ", " ".join(self.current)).strip()
+            if len(paragraph) > 35:
+                (self.article_paragraphs if self.article_depth else self.fallback_paragraphs).append(paragraph)
+            self.paragraph_depth -= 1
+            self.current = []
+        elif tag == "article" and self.article_depth:
+            self.article_depth -= 1
+
+    def handle_data(self, data):
+        if not self.skip_depth and self.paragraph_depth:
+            self.current.append(data)
+
+    def get_text(self):
+        article_text = "\n\n".join(self.article_paragraphs)
+        fallback_text = "\n\n".join(self.fallback_paragraphs)
+        selected = article_text if len(article_text) >= 300 else fallback_text
+        return selected[:12000]
+
+
+async def _fetch_full_article_text(session, url):
+    """Best-effort fetch; if a publisher blocks access, the RSS excerpt remains labeled as such."""
+    try:
+        parsed = urlparse(str(url or ""))
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return ""
+        if parsed.hostname.lower() in ("localhost", "127.0.0.1", "::1"):
+            return ""
+        timeout = aiohttp.ClientTimeout(total=8, connect=3)
+        async with session.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Crypto-Hunter/1.0)"},
+            timeout=timeout,
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200 or "html" not in response.headers.get("Content-Type", "").lower():
+                return ""
+            raw = await response.text(errors="ignore")
+        parser = _ArticleTextParser()
+        parser.feed(raw[:1500000])
+        return parser.get_text()
+    except Exception:
+        return ""
 
 
 NEWS_TRANSLATION_CACHE = {}
