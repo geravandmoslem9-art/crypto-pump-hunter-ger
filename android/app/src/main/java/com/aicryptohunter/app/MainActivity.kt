@@ -1714,7 +1714,9 @@ private fun HunterScreen() {
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         val summaryIndexes = lines.indices.filter { i ->
             val value = lines[i].lowercase(Locale.ROOT)
-            value.contains("خبر دریافت شد") || value.contains("رویداد دریافت شد") ||
+            value.contains("خبر دریافت شد") || value.contains("خبرهای دریافت‌شده") ||
+                value.contains("خبرهای دریافت شده") || value.contains("برای دیدن جزئیات") ||
+                value.contains("رویداد دریافت شد") ||
                 value.startsWith("اخبار افراد شاخص:") || value.startsWith("کل اخبار:") ||
                 value.startsWith("رویدادها:")
         }
@@ -1757,7 +1759,7 @@ private fun HunterScreen() {
                     Column(Modifier.padding(12.dp)) {
                         Text(line,style=MaterialTheme.typography.bodyMedium)
                         if (isSummary) Text(
-                            if (isExpanded) "برای بستن جزئیات لمس کن" else "برای مشاهده فهرست کامل، لمس کن",
+                            if (isExpanded) "فهرست خبرها باز است؛ برای بستن لمس کن" else "برای نمایش خبرها و متن ترجمه‌شده لمس کن",
                             style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary
                         )
                         else if(urlMatch!=null) Text("برای بازکردن لینک لمس کن",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
