@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from paper_trading import simulate_trade, summarize_trades
+from backtest_strategy import run_strategy_backtest
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
 BUILD_MARKER = "lbank-v3-persian-news-translation-v1-2026-12-24"
@@ -393,6 +394,62 @@ async def backtest_replay(request: BacktestReplayRequest):
         raise HTTPException(400, str(err))
     except Exception as err:
         raise HTTPException(502, f"LBank historical replay unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+
+class StrategyBacktestRequest(BaseModel):
+    symbol: str
+    category: str = "linear"
+    timeframe: str = "4h"
+    risk_usdt: float = RISK_USDT_DEFAULT
+    limit: int = 1000
+    fee_rate: float = 0.0006
+    slippage_rate: float = 0.0005
+
+
+@app.post("/api/backtest/strategy")
+async def backtest_strategy(request: StrategyBacktestRequest):
+    """Run the built-in historical strategy over up to 1000 LBank candles; paper only."""
+    category = request.category.lower().strip()
+    timeframe = request.timeframe.strip()
+    if category not in {"spot", "linear"}:
+        raise HTTPException(400, "category must be spot or linear")
+    if timeframe not in {"1h", "4h"}:
+        raise HTTPException(400, "strategy backtest timeframe must be 1h or 4h")
+    if request.limit < 100 or request.limit > 1000:
+        raise HTTPException(400, "limit must be between 100 and 1000")
+    raw_symbol = request.symbol.strip()
+    if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    if category == "linear":
+        exchange_symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
+    else:
+        if "_" in raw_symbol:
+            exchange_symbol = raw_symbol.lower()
+        elif "/" in raw_symbol:
+            exchange_symbol = raw_symbol.replace("/", "_").lower()
+        else:
+            raise HTTPException(400, "spot symbol must use BASE_QUOTE format, e.g. btc_usdt")
+    timeout = aiohttp.ClientTimeout(total=30)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            candles = await fetch_lbank_ohlcv(
+                session, exchange_symbol, category, timeframe, limit=request.limit
+            )
+        report = run_strategy_backtest(
+            candles, symbol=raw_symbol, timeframe=timeframe,
+            risk_usdt=request.risk_usdt, fee_rate=request.fee_rate,
+            slippage_rate=request.slippage_rate,
+        )
+        report.update({
+            "exchange": "LBank", "market_type": category,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        })
+        return report
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"LBank strategy history unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 @app.get("/api/health")
