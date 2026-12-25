@@ -1142,12 +1142,13 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         .put("folds", 3).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
     val root = JSONObject(http("POST", "$clean/api/backtest/strategy-lab", request))
     val result = mutableListOf<String>()
-    result += "آزمایشگاه سه استراتژی فیوچرز LBank • $symbol"
-    result += "مقایسه منصفانه: هر سه روش روی داده‌ها و سه بخش خارج از نمونه یکسان آزمایش شده‌اند."
+    result += "آزمایشگاه چهار استراتژی فیوچرز LBank • $symbol"
+    result += "مقایسه منصفانه: هر چهار روش روی داده‌ها و سه بخش خارج از نمونه یکسان آزمایش شده‌اند."
     val used = root.optJSONObject("strategies")?.optJSONObject("raschke_pullback")
         ?.optJSONObject("candles_used") ?: JSONObject()
     result += "داده‌ها: ${used.optInt("1m")} کندل ۱m • ${used.optInt("5m")} کندل ۵m • ${used.optInt("15m")} کندل ۱۵m"
     val variants = listOf(
+        "adaptive_hybrid" to "ترکیبی تطبیقی روند/شکست",
         "raschke_pullback" to "پولبک EMA20 رشکه",
         "donchian_breakout" to "شکست کانال دانچیان",
         "elder_impulse" to "ایمپالس الدر",
