@@ -42,7 +42,8 @@ class PaperTradingTests(unittest.TestCase):
         }
         result = simulate_trade(plan, [candle(2000, 100, 100.5, 97, 98)],
                                 fee_rate=0.001, slippage_rate=0.001)
-        self.assertEqual(result["exit_reason"], "take_profit_1")
+        self.assertEqual(result["exit_reason"], "end_of_data")
+        self.assertEqual(result["exits"][0]["reason"], "take_profit_1")
         self.assertLess(result["net_pnl_usdt"], result["gross_pnl_usdt"])
         self.assertGreater(result["fees_usdt"], 0)
 
