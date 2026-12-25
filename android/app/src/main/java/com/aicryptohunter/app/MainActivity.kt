@@ -159,9 +159,18 @@ private fun fetchBackendDerivativesLines(baseUrl: String, symbol: String): List<
             "در حال جمع‌آوری نمونه؛ در تازه‌سازی بعدی تغییر محاسبه می‌شود"
         } else "ناموجود"
         val historyCount = x.optInt("open_interest_history_samples")
+        val priceChangeText = if (x.isNull("price_change_since_previous_pct")) "ناموجود" else String.format(Locale.US, "%+.3f%%", number(x, "price_change_since_previous_pct"))
+        val positioningText = when (x.optString("positioning_context")) {
+            "price_up_oi_up" -> "قیمت و OI هر دو بالا: افزایش موقعیت‌ها همراه رشد قیمت؛ جهت قطعی نیست"
+            "price_down_oi_up" -> "قیمت پایین و OI بالا: افزایش موقعیت‌ها همراه افت قیمت؛ جهت قطعی نیست"
+            "price_up_oi_down" -> "قیمت بالا و OI پایین: احتمال بسته‌شدن شورت‌ها"
+            "price_down_oi_down" -> "قیمت و OI هر دو پایین: احتمال بسته‌شدن لانگ‌ها یا کاهش موقعیت‌ها"
+            "mixed_or_flat" -> "حرکت ترکیبی یا کم‌دامنه؛ نتیجه روشن نیست"
+            else -> "در انتظار نمونه دوم برای تحلیل ترکیبی"
+        }
         val mark = if (x.isNull("mark_price")) "ناموجود" else fmt(number(x, "mark_price"))
         val index = if (x.isNull("index_price")) "ناموجود" else fmt(number(x, "index_price"))
-        result += "${x.optString("normalized_symbol", x.optString("symbol"))}\nفاندینگ: $fundingText • ${x.optInt("funding_interval_hours")} ساعت\n$fundingMeaning\nOpen Interest: $oiText\nتغییر OI از نمونه قبلی: $oiChangeText • نمونه‌ها: $historyCount\nMark: $mark • Index: $index\nگردش ۲۴ساعته: ${usd(number(x, "turnover24"))}"
+        result += "${x.optString("normalized_symbol", x.optString("symbol"))}\nفاندینگ: $fundingText • ${x.optInt("funding_interval_hours")} ساعت\n$fundingMeaning\nOpen Interest: $oiText\nتغییر OI از نمونه قبلی: $oiChangeText • نمونه‌ها: $historyCount\nتغییر قیمت از نمونه قبلی: $priceChangeText\nبرداشت ترکیبی: $positioningText\nMark: $mark • Index: $index\nگردش ۲۴ساعته: ${usd(number(x, "turnover24"))}"
     }
     result += "نکته: تغییر OI از دو نمونه جمع‌آوری‌شده توسط سرور محاسبه می‌شود؛ حداقل فاصله نمونه‌ها ۶۰ ثانیه است و تاریخچه با راه‌اندازی مجدد سرور پاک می‌شود. افزایش OI به‌تنهایی جهت لانگ/شورت را مشخص نمی‌کند و این داده‌ها به‌تنهایی سیگنال نیستند."
     return result
