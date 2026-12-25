@@ -1,6 +1,12 @@
 package com.aicryptohunter.app
 
 import android.os.Bundle
+import android.content.Context
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
@@ -622,8 +628,36 @@ private fun articleMatches(article: Article, terms: List<String>): Boolean =
     terms.any { term -> article.text.contains(term, ignoreCase = true) }
 
 
+
+private const val SMART_ALERT_CHANNEL = "crypto_hunter_smart_alerts"
+private fun ensureSmartAlertChannel(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(SMART_ALERT_CHANNEL, "هشدارهای هوشمند کریپتو هانتر", NotificationManager.IMPORTANCE_HIGH)
+        channel.description = "سیگنال‌های معتبر، خبرهای فوری ترجمه‌شده و رویدادهای بزرگ بازار"
+        manager.createNotificationChannel(channel)
+    }
+}
+private fun postSmartAlert(context: Context, enabled: Boolean, title: String, body: String, eventKey: String) {
+    if (!enabled) return
+    if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return
+    val prefs = context.getSharedPreferences("smart_alert_history", Context.MODE_PRIVATE)
+    val key = "sent_" + eventKey.hashCode().toString()
+    if (prefs.getBoolean(key, false)) return
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, SMART_ALERT_CHANNEL) else Notification.Builder(context)
+    val notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(title.take(90)).setContentText(body.take(180))
+        .setStyle(Notification.BigTextStyle().bigText(body.take(900)))
+        .setAutoCancel(true).setPriority(Notification.PRIORITY_HIGH).build()
+    try {
+        manager.notify(key.hashCode(), notification)
+        prefs.edit().putBoolean(key, true).apply()
+    } catch (_: SecurityException) { }
+}
+
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } } }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); ensureSmartAlertChannel(this); setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } } }
 }
 
 @Composable
@@ -637,6 +671,7 @@ private fun HunterScreen() {
     var symbolInput by remember { mutableStateOf("BTC") }
     var manualCategory by remember { mutableStateOf("linear") }
     var autoRefresh by remember { mutableStateOf(false) }
+    var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
     val cachedLines = remember { mutableStateMapOf<Int, List<String>>() }
     var busy by remember { mutableStateOf(false) }
@@ -653,6 +688,17 @@ private fun HunterScreen() {
                     when(tab) {
                         0,1 -> {
                             val r = scanAll(if(tab==0) "linear" else "spot", timeframe)
+                            r.signals.filter { it.qualified && it.score >= MIN_SIGNAL_SCORE }.forEach { signal ->
+                                val sideFa = if (signal.side == "LONG") "لانگ" else "شورت"
+                                postSmartAlert(context, smartAlerts, "سیگنال معتبر • ${signal.symbol}",
+                                    "$sideFa • امتیاز ${signal.score} از ۱۰۰ • ورود ${fmt(signal.entry)} • حدضرر ${fmt(signal.stop)} • هدف اول ${fmt(signal.target1)}",
+                                    "signal:${signal.symbol}:${signal.side}:${signal.score}:${signal.entry}:${signal.stop}")
+                            }
+                            r.articles.filter { articleMatches(it, breakingNewsTerms) }.forEach { article ->
+                                postSmartAlert(context, smartAlerts, "خبر فوری رمزارز • ترجمه فارسی",
+                                    "${article.title} • ${article.description.take(500)} • منبع: ${article.source}",
+                                    "breaking:${article.url.ifBlank { article.originalTitle }}")
+                            }
                             listOf(r.status,r.technicalStatus,r.newsStatus,r.whaleStatus) + r.errors.take(4) +
                                 (if (r.articles.isNotEmpty()) listOf("📰 خبرهای دریافت‌شده (برای دیدن جزئیات، کارت «خبر دریافت شد» را لمس کن)") +
                                     r.articles.map { a -> "📰 "+a.title+"\n"+a.description.take(500)+"\nمنبع: "+a.source+" • "+a.published+"\n"+a.url }
@@ -675,7 +721,21 @@ private fun HunterScreen() {
                             val n=fetchNews()
                             categorizedNewsLines("فوری و هشدارهای مهم", n.filter { articleMatches(it, breakingNewsTerms) })
                         }
-                        6 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." } }
+                        6 -> {
+                            val w=fetchWhales().sortedByDescending { it.usd }
+                            w.filter { it.usd >= 250000.0 && it.type.lowercase(Locale.US) in listOf("dex_buy","dex_sell","big_trade") }.forEach { event ->
+                                val kind = when(event.type.lowercase(Locale.US)) {
+                                    "dex_buy" -> "خرید بزرگ ثبت‌شده"
+                                    "dex_sell" -> "فروش بزرگ ثبت‌شده"
+                                    else -> "معامله بزرگ ثبت‌شده"
+                                }
+                                val faTitle = translateToPersian(event.title.ifBlank { kind })
+                                postSmartAlert(context, smartAlerts, "رویداد بزرگ بازار • ${event.asset}",
+                                    "$kind • ارزش تقریبی ${usd(event.usd)} • $faTitle • داده عمومی است و هویت نهنگ را اثبات نمی‌کند.",
+                                    "whale:${event.asset}:${event.type}:${event.usd}:${event.title}")
+                            }
+                            listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." }
+                        }
                         7 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
                         8 -> dexLines()
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
@@ -740,6 +800,19 @@ private fun HunterScreen() {
                 Text("پایش خودکار",style=MaterialTheme.typography.bodySmall)
             }
             Text(if(autoRefresh) "فعال • هر ۶۰ تا ۱۲۰ ثانیه" else "دریافت دستی",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("اعلان هوشمند فارسی",style=MaterialTheme.typography.bodyMedium)
+                Text("سیگنال معتبر • خبر فوری • رویداد بزرگ",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+            }
+            Switch(checked=smartAlerts,onCheckedChange={ enabled ->
+                if (enabled && Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+                ) (context as? MainActivity)?.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7101)
+                smartAlerts=enabled
+                context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).edit().putBoolean("enabled",enabled).apply()
+            })
         }
         OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,placeholder={Text("جست‌وجو در نماد، خبر یا آدرس...")},leadingIcon={Text("⌕")})
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
