@@ -146,7 +146,7 @@ def run_scalp_backtest(
         else:
             # Elder-style second screen: 5m Force Index crosses zero after a shallow EMA20 retest.
             force = [(h5[k][4] - h5[k-1][4]) * h5[k][5] for k in range(1, len(h5))]
-            if len(force) >= 3:
+            if len(force) >= 4:
                 force_now = _ema(force[-3:], 2)
                 force_prev = _ema(force[-4:-1], 2)
                 long_pullback = (trend_long and force_prev <= 0 < force_now
@@ -357,14 +357,12 @@ def run_strategy_lab_walk_forward(
             risk_usdt=risk_usdt, fee_rate=fee_rate,
             slippage_rate=slippage_rate, folds=folds, strategy_mode=mode,
         )
-    ranked = sorted(
-        modes,
-        key=lambda mode: (
-            results[mode]["out_of_sample"].get("profit_factor", 0),
-            results[mode]["out_of_sample"].get("net_pnl_usdt", 0),
-        ),
-        reverse=True,
-    )
+    def rank_key(mode: str):
+        stats = results[mode]["out_of_sample"]
+        pf = stats.get("profit_factor")
+        pf_value = float(pf) if isinstance(pf, (int, float)) else 0.0
+        return pf_value, float(stats.get("net_pnl_usdt", 0.0))
+    ranked = sorted(modes, key=rank_key, reverse=True)
     return {
         "symbol": symbol,
         "method": "Three fixed literature-inspired variants compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
