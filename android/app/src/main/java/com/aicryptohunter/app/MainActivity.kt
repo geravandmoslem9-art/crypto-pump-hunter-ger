@@ -213,7 +213,7 @@ private fun fetchBackendOnchainLines(baseUrl: String, symbol: String): List<Stri
 }
 
 private const val LBANK = "https://openapi.lbank.com"
-private const val NEWS = "https://cryptocurrency.cv"
+private const val NEWS = "https://crypto-hunter-api-production.up.railway.app"
 private const val WHALES = "https://api.blockmetric.io"
 private const val MIN_TURNOVER_USDT = 250000.0
 private const val MIN_SIGNAL_SCORE = 85
@@ -221,10 +221,12 @@ private const val MIN_SIGNAL_SCORE = 85
 private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
 private data class Article(
     val title: String, val description: String, val url: String, val source: String, val published: String,
-    val originalTitle: String = "", val originalDescription: String = ""
+    val originalTitle: String = "", val originalDescription: String = "",
+    val articleText: String = "", val translationStatus: String = "unknown",
+    val originalArticleText: String = ""
 ) {
     // Keep source-language text for symbol matching and sentiment rules after Persian translation.
-    val text: String get() = "$title $description $originalTitle $originalDescription".lowercase(Locale.US)
+    val text: String get() = "$title $description $articleText $originalTitle $originalDescription $originalArticleText".lowercase(Locale.US)
 }
 private data class WhaleEvent(val asset: String, val type: String, val usd: Double, val title: String, val details: String) {
     val text: String get() = "$type $title $details".lowercase(Locale.US)
@@ -431,8 +433,8 @@ private fun normalizeCryptoPersian(input: String): String {
 
 private fun fetchNews(): List<Article> {
     // News source is English-only; translate headlines and summaries to Persian for display.
-    val root = getJson("$NEWS/api/news?lang=en&limit=30")
-    val rows = arrayAt(root, "articles", "data.articles", "data", "results")
+    val root = getJson("$NEWS/api/news?symbol=BTC&hours=72&limit=30")
+    val rows = arrayAt(root, "news", "data.news", "articles", "data.articles", "data", "results")
         ?: throw IllegalStateException("ساختار پاسخ اخبار قابل‌شناسایی نیست")
     val articles = ArrayList<Article>()
     for (i in 0 until rows.length()) {
@@ -444,16 +446,20 @@ private fun fetchNews(): List<Article> {
             }
             return ""
         }
-        val title = field("title", "headline")
+        val title = field("title_fa", "title", "headline")
         if (title.isBlank()) continue
-        val description = field("description", "summary", "content", "excerpt")
+        val description = field("summary_fa", "description_fa", "summary", "description", "content", "excerpt")
         val url = field("url", "link")
         val source = field("source", "source_name").ifBlank { "منابع خبری رمزارز" }
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
-        // Translate headline and body separately to preserve their meaning and layout.
-        val faTitle = translateToPersian(title)
-        val faDescription = if (description.isBlank()) "" else translateToPersian(description)
-        articles.add(Article(faTitle, faDescription, url, source, published, title, description))
+        val rawTitle = field("title_original", "original_title").ifBlank { title }
+        val rawDescription = field("summary_original", "description_original").ifBlank { description }
+        val articleText = field("article_text_fa", "full_text_fa", "article_text")
+        val rawArticleText = field("article_text_original", "original_article_text")
+        val translationStatus = field("article_translation_status", "translation_status")
+            .ifBlank { if (articleText.isBlank()) "summary_only" else "unknown" }
+        articles.add(Article(title, description, url, source, published, rawTitle, rawDescription,
+            articleText, translationStatus, rawArticleText))
     }
     if (articles.isEmpty()) throw IllegalStateException("منبع خبری پاسخ داد اما خبر قابل‌نمایشی برنگرداند")
     return articles.take(30)
