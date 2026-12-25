@@ -661,7 +661,7 @@ private data class PaperTrade(
     val fees: Double, val status: String, val lastPrice: Double, val exitReason: String
 )
 private const val PAPER_PREFS = "paper_trading_v1"
-private const val PAPER_RISK_USD = 2.5
+private const val PAPER_RISK_USD = 10.0
 private const val PAPER_FEE_RATE = 0.0006
 private const val PAPER_SLIPPAGE = 0.0005
 
@@ -769,7 +769,7 @@ private fun paperNetPnl(t: PaperTrade): Double {
 private fun paperPortfolioLines(context: Context): List<String> {
     val trades = readPaperTrades(context)
     if (trades.isEmpty()) return listOf(
-        "سرمایه اولیه فرضی: ۵۰۰ دلار • ریسک هر معامله: ۲٫۵ دلار",
+        "سرمایه اولیه فرضی: ۵۰۰ دلار • حداکثر زیان هر معامله: ۱۰ دلار",
         "هنوز سیگنال واجد شرایطی برای ثبت خودکار پیدا نشده است.",
         "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود."
     )
@@ -795,7 +795,7 @@ private fun paperPortfolioLines(context: Context): List<String> {
     val closed = updated.count { it.status == "CLOSED" }
     val pnl = updated.sumOf { paperNetPnl(it) }
     val lines = arrayListOf(
-        "سرمایه اولیه فرضی: ۵۰۰ دلار • ریسک هر معامله: ۲٫۵ دلار",
+        "سرمایه اولیه فرضی: ۵۰۰ دلار • حداکثر زیان هر معامله: ۱۰ دلار",
         "کل معاملات: ${updated.size} • باز: $open • بسته: $closed",
         "سود/زیان خالص تحقق‌یافته و شناور: ${"%.4f".format(Locale.US, pnl)} دلار",
         "کارمزد هر سمت: ۰٫۰۶٪ • اسلیپیج هر سمت: ۰٫۰۵٪",
