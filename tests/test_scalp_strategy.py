@@ -45,7 +45,7 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         )
         self.assertEqual(
             set(result["strategies"]),
-            {"raschke_pullback", "donchian_breakout", "elder_impulse"},
+            {"adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse"},
         )
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
         for mode, strategy in result["strategies"].items():
