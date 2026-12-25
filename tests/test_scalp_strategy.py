@@ -36,7 +36,7 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         self.assertEqual(result["out_of_sample"]["trades"],
                          sum(x["out_of_sample_trades"] for x in result["folds"]))
 
-    def test_strategy_lab_compares_three_fixed_paper_strategies(self):
+    def test_strategy_lab_compares_four_fixed_paper_strategies(self):
         one = candles(2000, 60_000)
         five = candles(600, 300_000)
         fifteen = candles(350, 900_000)
