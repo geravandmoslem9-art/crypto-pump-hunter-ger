@@ -1420,7 +1420,8 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
         result["cache_hit"] = True
         return result
 
-    aliases = NEWS_ALIASES.get(symbol, [symbol])
+    all_market_news = symbol in ("ALL", "MARKET", "CRYPTO")
+    aliases = [] if all_market_news else NEWS_ALIASES.get(symbol, [symbol])
     patterns = [re.compile(r"(?<![A-Z0-9])" + re.escape(term) + r"(?![A-Z0-9])", re.IGNORECASE)
                 if term.isascii() and term.isalnum() else re.compile(re.escape(term), re.IGNORECASE)
                 for term in aliases]
@@ -1441,7 +1442,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
     matched, seen = [], set()
     for item in raw_items:
         searchable = _news_item_search_text(item)
-        if not any(pattern.search(searchable) for pattern in patterns):
+        if patterns and not any(pattern.search(searchable) for pattern in patterns):
             continue
         published = item["published_at"]
         if published:
