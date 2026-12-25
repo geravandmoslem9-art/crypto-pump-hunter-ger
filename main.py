@@ -531,8 +531,8 @@ async def backtest_walk_forward(request: WalkForwardBacktestRequest):
         raise HTTPException(400, "category must be spot or linear")
     if timeframe not in {"1h", "4h"}:
         raise HTTPException(400, "walk-forward timeframe must be 1h or 4h")
-    if request.limit < 100 or request.limit > 1000:
-        raise HTTPException(400, "limit must be between 100 and 1000")
+    if request.limit < 100 or request.limit > 5000:
+        raise HTTPException(400, "limit must be between 100 and 5000")
     if request.folds < 2 or request.folds > 5:
         raise HTTPException(400, "folds must be between 2 and 5")
     raw_symbol = request.symbol.strip()
