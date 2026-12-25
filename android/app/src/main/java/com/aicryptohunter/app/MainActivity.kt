@@ -450,7 +450,7 @@ private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, Lis
     return tech.copy(score = finalScore, whale = w.first, news = n.first,
         reasons = reasons + missing, completeness = completeness)
 }
-private fun scanAll(category: String = "private fun scanAll(category: String = "linear", timeframe: String = "15m"): ScanReport {
+private fun scanAll(category: String = "linear", timeframe: String = "15m"): ScanReport {
     val errors = ArrayList<String>()
     var whaleEvents: List<WhaleEvent> = emptyList()
     var articles: List<Article> = emptyList()
