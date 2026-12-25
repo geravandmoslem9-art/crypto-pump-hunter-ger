@@ -51,9 +51,8 @@ import kotlin.math.max
 private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://cryptocurrency.cv"
 private const val WHALES = "https://api.blockmetric.io"
-private const val MIN_TURNOVER_USDT = 100000.0
-private const val MAX_CANDIDATES = 8
-private const val MIN_SIGNAL_SCORE = 68
+private const val MIN_TURNOVER_USDT = 250000.0
+private const val MIN_SIGNAL_SCORE = 85
 
 private data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val volume: Double)
 private data class Article(
@@ -363,178 +362,181 @@ private fun usd(v: Double): String = if (v >= 1_000_000) "$" + "%.2fM".format(Lo
  
     
 private fun technicalSignal(symbol: String, mainCandles: List<Candle>, confirmCandles: List<Candle>, timeframe: String): Signal? {
-    if (mainCandles.size < 60 || confirmCandles.size < 60) {
-        throw IllegalStateException("کندل کافی برای $symbol دریافت نشد")
-    }
-
+    if (mainCandles.size < 60 || confirmCandles.size < 60) return null
     val closes = mainCandles.map { it.close }
-    val hCloses = confirmCandles.map { it.close }
-
+    val higher = confirmCandles.map { it.close }
     val price = closes.last()
+    if (price <= 0.0) return null
     val e20 = ema(closes, 20)
     val e50 = ema(closes, 50)
-    val he20 = ema(hCloses, 20)
-    val he50 = ema(hCloses, 50)
-
+    val e12 = ema(closes, 12)
+    val e26 = ema(closes, 26)
+    val he20 = ema(higher, 20)
+    val he50 = ema(higher, 50)
     val strength = rsi(closes)
-    val avgVol = mainCandles.dropLast(1).takeLast(20).map { it.volume }.average()
-    val vr = if (avgVol > 0) mainCandles.last().volume / avgVol else 0.0
-
-    val recent = mainCandles.dropLast(1).takeLast(20)
-    val breakoutUp = price > recent.maxOf { it.high }
-    val breakoutDown = price < recent.minOf { it.low }
-
-    val up = price > e20 && e20 > e50 && he20 > he50
-    val down = price < e20 && e20 < e50 && he20 < he50
-
-    val bullishVolumeSurge = vr >= 1.8 &&
-        mainCandles.last().close > mainCandles.last().open &&
-        price > e20 &&
-        strength in 50.0..75.0
-
+    val volatility = atr(mainCandles)
+    if (volatility <= 0.0 || e20 <= 0.0 || e50 <= 0.0) return null
+    val current = mainCandles.last()
+    val previous = mainCandles.dropLast(1).takeLast(20)
+    if (previous.size < 20) return null
+    val avgVol = previous.map { it.volume }.average()
+    val vr = if (avgVol > 0.0) current.volume / avgVol else 0.0
+    val breakoutUp = current.close > previous.maxOf { it.high }
+    val breakoutDown = current.close < previous.minOf { it.low }
+    val up = price > e20 && e20 > e50 && higher.last() > he20 && he20 > he50
+    val down = price < e20 && e20 < e50 && higher.last() < he20 && he20 < he50
+    val macdUp = e12 > e26
+    val macdDown = e12 < e26
+    val extensionAtr = abs(price - e20) / volatility
+    val longMomentum = strength in 52.0..68.0
+    val shortMomentum = strength in 32.0..48.0
+    val longPullback = abs(price - e20) <= volatility * 0.60 && current.close >= current.open
+    val shortPullback = abs(price - e20) <= volatility * 0.60 && current.close <= current.open
     val side = when {
-        up && (breakoutUp || (vr >= 1.5 && strength in 52.0..70.0)) -> "LONG"
-        down && (breakoutDown || (vr >= 1.5 && strength in 30.0..48.0)) -> "SHORT"
-        bullishVolumeSurge -> "LONG"
+        up && macdUp && longMomentum && vr >= 1.5 && extensionAtr <= 1.5 &&
+            (breakoutUp || (longPullback && vr >= 1.8)) -> "LONG"
+        down && macdDown && shortMomentum && vr >= 1.5 && extensionAtr <= 1.5 &&
+            (breakoutDown || (shortPullback && vr >= 1.8)) -> "SHORT"
         else -> return null
     }
-
-    var score = 0
-
-    if (if (side == "LONG") up else down) score += 30
-
-    if (vr >= 2.5) score += 25
-    else if (vr >= 1.8) score += 20
-    else if (vr >= 1.2) score += 10
-
-    if (if (side == "LONG") strength in 52.0..70.0 else strength in 30.0..48.0) {
-        score += 20
+    var score = 30
+    score += when {
+        vr >= 2.5 -> 20
+        vr >= 2.0 -> 17
+        vr >= 1.8 -> 14
+        vr >= 1.5 -> 10
+        else -> 0
     }
-
-    if (if (side == "LONG") breakoutUp else breakoutDown) score += 20
-
-    if (bullishVolumeSurge && side == "LONG") score += 10
-
-    if (price > 0 && abs(e20 - e50) / price > 0.002) score += 10
-
-    val range = atr(mainCandles).coerceAtLeast(price * 0.003)
-
-    val stop = if (side == "LONG") {
-        price - 1.5 * range
-    } else {
-        price + 1.5 * range
-    }
-
-    val t1 = if (side == "LONG") {
-        price + 1.5 * range
-    } else {
-        price - 1.5 * range
-    }
-
-    val t2 = if (side == "LONG") {
-        price + 2.5 * range
-    } else {
-        price - 2.5 * range
-    }
-
+    score += 15
+    if ((side == "LONG" && breakoutUp) || (side == "SHORT" && breakoutDown)) score += 20
+    if ((side == "LONG" && macdUp) || (side == "SHORT" && macdDown)) score += 15
+    if (extensionAtr <= 0.8) score += 5
+    score = score.coerceIn(0, 100)
+    val recentSwing = if (side == "LONG") previous.minOf { it.low } else previous.maxOf { it.high }
+    val stopDistance = max(volatility * 1.5, abs(price - recentSwing) * 1.05)
+    if (stopDistance <= 0.0 || stopDistance / price > 0.04) return null
+    val stop = if (side == "LONG") price - stopDistance else price + stopDistance
+    val t1 = if (side == "LONG") price + stopDistance * 1.5 else price - stopDistance * 1.5
+    val t2 = if (side == "LONG") price + stopDistance * 2.2 else price - stopDistance * 2.2
     val why = listOf(
-        "روند EMA در تایم‌فریم انتخابی با تأیید تایم‌فریم بالاتر",
-        "RSI ${"%.1f".format(Locale.US, strength)}",
-        "حجم ${"%.2f".format(Locale.US, vr)} برابر میانگین"
-    ) +
-        (if (bullishVolumeSurge && !up) {
-            listOf("افزایش ناگهانی حجم همراه کندل صعودی؛ سیگنال زودهنگام و پرریسک")
-        } else {
-            emptyList()
-        }) +
-        (if (side == "LONG" && breakoutUp || side == "SHORT" && breakoutDown) {
-            listOf("شکست محدوده ۲۰ کندل")
-        } else {
-            emptyList()
-        })
-
+        "هم‌جهتی روند در ${timeframe} و تایم‌فریم بالاتر",
+        "EMA20/50 و MACD هم‌جهت",
+        "RSI ${"%.1f".format(Locale.US, strength)} در محدوده غیر افراطی",
+        "حجم ${"%.2f".format(Locale.US, vr)} برابر میانگین ۲۰ کندل",
+        if ((side == "LONG" && breakoutUp) || (side == "SHORT" && breakoutDown))
+            "شکست محدوده ۲۰ کندل با کندل بسته‌شده"
+        else "پولبک نزدیک EMA20 با تأیید حجم"
+    )
     return Signal(
-        symbol,
-        side,
-        score.coerceAtMost(100),
-        price,
-        stop,
-        t1,
-        t2,
-        score.coerceAtMost(100),
-        null,
-        null,
-        vr,
-        strength,
-        why,
-        "در انتظار داده اخبار و نهنگ"
+        symbol, side, score, price, stop, t1, t2, score,
+        null, null, vr, strength, why,
+        "تکنیکال تأیید شد؛ در انتظار تأیید مستقل خبر یا جریان سرمایه"
     )
 }
 
 private fun combine(tech: Signal, w: Pair<Int?, List<String>>, n: Pair<Int?, List<String>>): Signal {
-    // Reweight only sources that actually returned usable matching data. Missing sources remain visible.
-    var total = tech.technical * 0.40; var weights = 0.40
-    if (w.first != null) { total += w.first!! * 0.30; weights += 0.30 }
-    if (n.first != null) { total += n.first!! * 0.30; weights += 0.30 }
-    val finalScore = (total / weights).toInt().coerceIn(0, 100)
+    // Missing feeds are neutral (50), never redistributed to inflate the remaining score.
+    val whaleValue = w.first ?: 50
+    val newsValue = n.first ?: 50
+    val finalScore = (tech.technical * 0.70 + whaleValue * 0.15 + newsValue * 0.15)
+        .toInt().coerceIn(0, 100)
     val reasons = tech.reasons + w.second + n.second
-    val completeness = when { w.first != null && n.first != null -> "هر سه منبع بررسی شد"; w.first == null && n.first == null -> "فقط تکنیکال؛ داده نهنگ و خبر موجود نیست"; w.first == null -> "تکنیکال و خبر؛ داده نهنگ موجود نیست"; else -> "تکنیکال و نهنگ؛ خبر مرتبط موجود نیست" }
-    return tech.copy(score = finalScore, whale = w.first, news = n.first, reasons = reasons, completeness = completeness)
+    val missing = buildList {
+        if (w.first == null) add("داده تأیید نهنگ/جریان سرمایه در دسترس نیست")
+        if (n.first == null) add("خبر مرتبط و قابل‌تطبیق در دسترس نیست")
+    }
+    val completeness = if (missing.isEmpty()) "تکنیکال، خبر و جریان سرمایه بررسی شدند"
+        else missing.joinToString("؛ ")
+    return tech.copy(score = finalScore, whale = w.first, news = n.first,
+        reasons = reasons + missing, completeness = completeness)
 }
-private fun scanAll(category: String = "linear", timeframe: String = "15m"): ScanReport {
+private fun scanAll(category: String = "private fun scanAll(category: String = "linear", timeframe: String = "15m"): ScanReport {
     val errors = ArrayList<String>()
-    var whaleEvents: List<WhaleEvent> = emptyList(); var articles: List<Article> = emptyList()
-    var whaleStatus = "در حال دریافت"; var newsStatus = "در حال دریافت"
-    try { whaleEvents = fetchWhales(); whaleStatus = "${whaleEvents.size} رویداد دریافت شد (Blockmetric)" }
-    catch (e: Exception) { whaleStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"; errors.add("نهنگ‌ها: $whaleStatus") }
-    try { articles = fetchNews(); newsStatus = "${articles.size} خبر دریافت شد (Free Crypto News)" }
-    catch (e: Exception) { newsStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"; errors.add("اخبار: $newsStatus") }
-
-    val tickers = dataList(
-    lbankPost(
+    var whaleEvents: List<WhaleEvent> = emptyList()
+    var articles: List<Article> = emptyList()
+    var whaleStatus = "در حال دریافت"
+    var newsStatus = "در حال دریافت"
+    try {
+        whaleEvents = fetchWhales()
+        whaleStatus = "${whaleEvents.size} رویداد دریافت شد (Blockmetric)"
+    } catch (e: Exception) {
+        whaleStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"
+        errors.add("نهنگ‌ها: $whaleStatus")
+    }
+    try {
+        articles = fetchNews()
+        newsStatus = "${articles.size} خبر دریافت شد (منبع خبری عمومی)"
+    } catch (e: Exception) {
+        newsStatus = "ناموفق: ${e.message ?: "خطای نامشخص"}"
+        errors.add("اخبار: $newsStatus")
+    }
+    val tickers = dataList(lbankPost(
         "/api/v3/market/tickers-full",
         JSONObject().put("category", category)
-    )
-)
-
-val candidates = (0 until tickers.length())
-    .mapNotNull { tickers.optJSONObject(it) }
-    .filter {
-        val symbol = it.optString("s").ifBlank { it.optString("symbol") }
-        val turnover = number(it, "u", "turnover24", "turnover")
-        symbol.uppercase(Locale.US).endsWith("USDT") &&
-            turnover >= MIN_TURNOVER_USDT
+    ))
+    // Discover the full USDT market universe; only pairs with meaningful 24h turnover
+    // proceed to candle analysis to avoid low-liquidity false positives.
+    val candidates = (0 until tickers.length())
+        .mapNotNull { tickers.optJSONObject(it) }
+        .filter {
+            val symbol = it.optString("s").ifBlank { it.optString("symbol") }
+            val turnover = number(it, "u", "turnover24", "turnover")
+            symbol.uppercase(Locale.US).endsWith("USDT") &&
+                turnover >= MIN_TURNOVER_USDT
+        }
+        .distinctBy { it.optString("s").ifBlank { it.optString("symbol") }.uppercase(Locale.US) }
+        .sortedByDescending { number(it, "u", "turnover24", "turnover") }
+    if (candidates.isEmpty()) {
+        throw IllegalStateException("هیچ جفت‌ارز USDT با گردش ۲۴ساعته حداقل ۲۵۰٬۰۰۰ دلار در این بازار پیدا نشد")
     }
-    .sortedByDescending {
-        number(it, "u", "turnover24", "turnover")
-    }
-    .take(MAX_CANDIDATES)
-    if (candidates.isEmpty()) throw IllegalStateException("بازار واجد شرایط از LBank دریافت نشد؛ ساختار پاسخ یا فیلتر حجم را بررسی کن")
-
-    val results = ArrayList<Signal>(); var technicalOk = 0
+    val results = ArrayList<Signal>()
+    var technicalOk = 0
+    var qualifiedCount = 0
     candidates.forEach { ticker ->
         val symbol = ticker.optString("s").ifBlank { ticker.optString("symbol") }
         try {
-            val confirmTimeframe = when (timeframe) { "15m" -> "1h"; "1h" -> "4h"; else -> "1d" }
+            val confirmTimeframe = when (timeframe) {
+                "15m" -> "1h"
+                "1h" -> "4h"
+                else -> "1d"
+            }
             val mainCandles = loadCandles(symbol, timeframe, category)
             val confirmCandles = loadCandles(symbol, confirmTimeframe, category)
-            val tech = technicalSignal(symbol, mainCandles, confirmCandles, timeframe)
-            if (tech != null) {
+            val techSignal = technicalSignal(symbol, mainCandles, confirmCandles, timeframe)
+            if (techSignal != null) {
                 technicalOk++
                 val asset = baseAsset(symbol)
-                val combined = combine(tech, whaleScore(asset, whaleEvents), newsScore(asset, articles))
-                val qualified = combined.score >= MIN_SIGNAL_SCORE
-val decision = if (qualified) "واجد شرایط اولیه؛ نیازمند بررسی ریسک" else "فرصت اولیه؛ امتیاز کمتر از حد نصاب 68"
-results.add(combined.copy(qualified = qualified, decisionReason = decision))
+                val w = whaleScore(asset, whaleEvents)
+                val n = newsScore(asset, articles)
+                val combined = combine(techSignal, w, n)
+                val turnover = number(ticker, "u", "turnover24", "turnover")
+                val hasExternalConfirmation = (w.first ?: 0) >= 60 || (n.first ?: 0) >= 60
+                val qualified = combined.score >= MIN_SIGNAL_SCORE &&
+                    combined.technical >= 85 &&
+                    combined.volumeRatio >= 1.5 &&
+                    turnover >= MIN_TURNOVER_USDT &&
+                    hasExternalConfirmation
+                if (qualified) qualifiedCount++
+                val decision = when {
+                    qualified -> "سیگنال محافظه‌کارانه؛ تأیید تکنیکال و حداقل یک منبع مستقل"
+                    !hasExternalConfirmation -> "فقط واچ‌لیست؛ تأیید مستقل خبر یا جریان سرمایه وجود ندارد"
+                    combined.technical < 85 -> "فقط واچ‌لیست؛ قدرت تکنیکال به حد محافظه‌کارانه نرسیده"
+                    else -> "فقط واچ‌لیست؛ امتیاز نهایی کمتر از ۸۵"
+                }
+                results.add(combined.copy(qualified = qualified, decisionReason = decision))
             }
-        } catch (e: Exception) { errors.add("$symbol: ${e.message ?: "خطای تحلیل"}") }
+        } catch (e: Exception) {
+            if (errors.size < 30) errors.add("$symbol: ${e.message ?: "خطای تحلیل"}")
+        }
     }
     val marketLabel = if (category == "spot") "اسپات" else "فیوچرز"
-    val techStatus = "$marketLabel: ${candidates.size} بازار بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
-    val qualifiedCount = results.count { it.qualified }
-val preliminaryCount = results.size - qualifiedCount
-val status = "اسکن تمام شد؛ $qualifiedCount سیگنال واجد شرایط اولیه و $preliminaryCount فرصت زیر حد نصاب"
-    return ScanReport(results.sortedByDescending { it.score }, status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8), articles)
+    val techStatus = "$marketLabel: از ${tickers.length()} جفت‌ارز دریافتی، ${candidates.size} جفت‌ارز USDT با نقدشوندگی حداقلی بررسی شد؛ $technicalOk فرصت تکنیکال اولیه"
+    val watchCount = results.size - qualifiedCount
+    val status = "اسکن تمام شد؛ $qualifiedCount سیگنال محافظه‌کارانه و $watchCount مورد واچ‌لیست"
+    return ScanReport(
+        results.sortedWith(compareByDescending<Signal> { it.qualified }.thenByDescending { it.score }),
+        status, techStatus, whaleStatus, newsStatus, candidates.size, errors.take(8), articles
+    )
 }
 private fun fmt(v: Double): String = if (v >= 1) "%.6f".format(Locale.US, v) else "%.9f".format(Locale.US, v)
 
