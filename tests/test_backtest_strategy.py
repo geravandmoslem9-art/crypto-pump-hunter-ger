@@ -18,6 +18,7 @@ def make_candles(count=180):
 
 
 class StrategyBacktestTests(unittest.TestCase):
+    # Regression coverage for the conservative, paper-only strategy rules.
     def test_returns_paper_only_report_and_metrics(self):
         result = run_strategy_backtest(make_candles(), symbol="BTCUSDT", risk_usdt=10)
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
