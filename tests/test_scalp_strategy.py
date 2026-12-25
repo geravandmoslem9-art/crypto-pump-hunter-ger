@@ -27,7 +27,7 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         self.assertTrue(all(t["execution"] == "paper_only" for t in result["trades"]))
 
     def test_walk_forward_has_three_sequential_folds(self):
-        one = candles(1200, 60_000)
+        one = candles(1500, 60_000)
         five = candles(500, 300_000)
         fifteen = candles(250, 900_000)
         result = run_scalp_walk_forward(one, five, fifteen, symbol="BTCUSDT", folds=3)
