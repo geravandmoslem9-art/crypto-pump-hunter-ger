@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from paper_trading import simulate_trade, summarize_trades
-from backtest_strategy import run_strategy_backtest
+from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -486,6 +486,58 @@ async def backtest_strategy(request: StrategyBacktestRequest):
         raise HTTPException(400, str(err))
     except Exception as err:
         raise HTTPException(502, f"LBank strategy history unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+
+
+class WalkForwardBacktestRequest(BaseModel):
+    symbol: str
+    category: str = "linear"
+    timeframe: str = "4h"
+    risk_usdt: float = RISK_USDT_DEFAULT
+    limit: int = 1000
+    folds: int = 3
+    fee_rate: float = 0.0006
+    slippage_rate: float = 0.0005
+
+
+@app.post("/api/backtest/walk-forward")
+async def backtest_walk_forward(request: WalkForwardBacktestRequest):
+    """Run sequential out-of-sample validation on public LBank candles; paper only."""
+    category, timeframe = request.category.lower().strip(), request.timeframe.strip()
+    if category not in {"spot", "linear"}:
+        raise HTTPException(400, "category must be spot or linear")
+    if timeframe not in {"1h", "4h"}:
+        raise HTTPException(400, "walk-forward timeframe must be 1h or 4h")
+    if request.limit < 100 or request.limit > 1000:
+        raise HTTPException(400, "limit must be between 100 and 1000")
+    if request.folds < 2 or request.folds > 5:
+        raise HTTPException(400, "folds must be between 2 and 5")
+    raw_symbol = request.symbol.strip()
+    if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    if category == "linear":
+        exchange_symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
+    elif "_" in raw_symbol:
+        exchange_symbol = raw_symbol.lower()
+    elif "/" in raw_symbol:
+        exchange_symbol = raw_symbol.replace("/", "_").lower()
+    else:
+        raise HTTPException(400, "spot symbol must use BASE_QUOTE format, e.g. btc_usdt")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            candles = await fetch_lbank_ohlcv(session, exchange_symbol, category, timeframe, limit=request.limit)
+        report = run_walk_forward_backtest(
+            candles, symbol=raw_symbol, timeframe=timeframe, risk_usdt=request.risk_usdt,
+            fee_rate=request.fee_rate, slippage_rate=request.slippage_rate, folds=request.folds,
+        )
+        report.update({"exchange": "LBank", "market_type": category,
+                       "generated_at": datetime.now(timezone.utc).isoformat()})
+        return report
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"LBank walk-forward history unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 @app.get("/api/health")
