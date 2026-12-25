@@ -340,7 +340,7 @@ def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
 
     # Conservative filter: require a strong score and aligned multi-timeframe trend.
     if score < 70 or not reasons:
-        return reject("score_below_60")
+        return reject("score_below_70")
     if direction == "LONG" and not (trend_long or bullish_sweep):
         return reject("missing_long_confirmation")
     if direction == "SHORT" and not (trend_short or bearish_sweep):
