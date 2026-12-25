@@ -1,6 +1,7 @@
 
 name: Build Android APK
 # Rebuild latest main sources after market-data refresh
+# Trigger build for persistent paper trading ledger sync
 
 on:
   workflow_dispatch:
