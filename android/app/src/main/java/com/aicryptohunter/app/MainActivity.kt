@@ -774,6 +774,7 @@ private fun paperPortfolioLines(context: Context): List<String> {
     val trades = readPaperTrades(context)
     if (trades.isEmpty()) return listOf(
         "سرمایه اولیه فرضی: ۵۰۰ دلار • حداکثر زیان هر معامله: ۱۰ دلار",
+        "سقف ریسک اسمی هم‌زمان: ۲۰ دلار • حداکثر ۲ معامله باز.",
         "هنوز سیگنال واجد شرایطی برای ثبت خودکار پیدا نشده است.",
         "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود."
     )
