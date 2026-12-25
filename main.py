@@ -20,7 +20,7 @@ from backtest_strategy import run_strategy_backtest
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "lbank-v3-persian-news-translation-v1-2026-12-24"
+BUILD_MARKER = "lbank-v3-scan-cache-performance-v1-2026-12-25"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
@@ -36,6 +36,30 @@ app.add_middleware(
 
 exchange = None
 exchange_lock = asyncio.Lock()
+
+# Short-lived in-process caches; reset on service restart. No stale fallback is used.
+CANDLE_CACHE = {}
+CANDLE_CACHE_TTL_SECONDS = 12
+TICKER_CACHE = {}
+TICKER_CACHE_TTL_SECONDS = 5
+CACHE_MAX_ENTRIES = 1200
+
+def _cache_get(cache, key, ttl):
+    entry = cache.get(key)
+    if not entry:
+        return None
+    created, value = entry
+    if time.monotonic() - created > ttl:
+        cache.pop(key, None)
+        return None
+    return [row[:] if isinstance(row, list) else dict(row) if isinstance(row, dict) else row for row in value]
+
+def _cache_set(cache, key, value):
+    if len(cache) >= CACHE_MAX_ENTRIES:
+        oldest = sorted(cache.items(), key=lambda item: item[1][0])[:max(1, len(cache) - CACHE_MAX_ENTRIES + 100)]
+        for old_key, _ in oldest:
+            cache.pop(old_key, None)
+    cache[key] = (time.monotonic(), value)
 
 # Short-lived in-process history; resets on service restart.
 DERIVATIVES_HISTORY = {}
@@ -120,8 +144,12 @@ def atr(candles, period=14):
 
 
 async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
-    """Fetch LBank spot or linear candles directly, bypassing CCXT response parsing."""
+    """Fetch LBank candles with a tiny TTL cache to speed repeat scans safely."""
     symbol = symbol.lower() if category == "spot" else symbol.upper()
+    cache_key = (category, symbol, timeframe, min(int(limit), 1000))
+    cached = _cache_get(CANDLE_CACHE, cache_key, CANDLE_CACHE_TTL_SECONDS)
+    if cached is not None:
+        return cached
     payload = {
         "category": category,
         "symbol": symbol,
@@ -171,7 +199,8 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
     candles.sort(key=lambda x: x[0])
     if not candles:
         raise RuntimeError(f"LBank returned zero valid candles for {symbol} {timeframe}: {raw[:200]}")
-    return candles
+    _cache_set(CANDLE_CACHE, cache_key, candles)
+    return [row[:] for row in candles]
 
 def analyze(symbol, c15, c1h, c4h, ticker, risk_usdt, diagnostics=None):
     def reject(reason):
@@ -559,7 +588,11 @@ async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
 
 
 async def fetch_market_tickers(session, category):
-    """Read the complete public LBank V3 ticker feed for spot or linear markets."""
+    """Read LBank tickers; reuse a very short cache during rapid refreshes."""
+    cache_key = (category, MIN_TURNOVER_USDT)
+    cached = _cache_get(TICKER_CACHE, cache_key, TICKER_CACHE_TTL_SECONDS)
+    if cached is not None:
+        return cached
     url = "https://openapi.lbank.com/api/v3/market/tickers-full"
     payload = {"category": category}
     headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
@@ -621,7 +654,8 @@ async def fetch_market_tickers(session, category):
         except (AttributeError, TypeError, ValueError):
             continue
     result.sort(key=lambda x: x["turnover24"], reverse=True)
-    return result
+    _cache_set(TICKER_CACHE, cache_key, result)
+    return [dict(row) for row in result]
 
 
 async def fetch_spot_tickers(session):
