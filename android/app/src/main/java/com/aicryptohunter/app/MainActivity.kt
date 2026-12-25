@@ -877,7 +877,7 @@ private fun runStrategyBacktest(symbolInput: String, category: String, timeframe
             fast < slow && strength in 32.0..48.0 -> "SHORT"
             else -> null
         }
-        if (direction == null) { i++; continue }
+        if (direction == null || (category == "spot" && direction == "SHORT")) { i++; continue }
 
         val signal = rows[i]
         val entryBar = rows[i + 1]
