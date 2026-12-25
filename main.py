@@ -155,7 +155,7 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
     """
     symbol = symbol.lower() if category == "spot" else symbol.upper()
     requested = max(1, min(int(limit), 5000))
-    interval_ms = {"1h": 60 * 60 * 1000, "4h": 4 * 60 * 60 * 1000}.get(timeframe)
+    interval_ms = {"5m": 5 * 60 * 1000, "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "4h": 4 * 60 * 60 * 1000}.get(timeframe)
     if interval_ms is None:
         raise ValueError(f"Unsupported candle timeframe: {timeframe}")
     cache_key = (category, symbol, timeframe, requested)
