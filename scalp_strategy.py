@@ -56,13 +56,17 @@ def run_scalp_backtest(
     candles_15m: list[list[float]], *, symbol: str,
     risk_usdt: float = 15.0, fee_rate: float = 0.0006,
     slippage_rate: float = 0.0005, start_time_ms: int | None = None,
+    strategy_mode: str = "raschke_pullback",
 ) -> dict[str, Any]:
-    """15m trend -> 5m pullback/reclaim -> 1m three-bar breakout trigger."""
+    """Run one fixed, named 15m/5m/1m strategy variant; paper only."""
     if not isfinite(risk_usdt) or not 0 < risk_usdt <= 15:
         raise ValueError("risk_usdt must be greater than 0 and no more than 15 USDT")
     if (not isfinite(fee_rate) or not isfinite(slippage_rate)
             or fee_rate < 0 or slippage_rate < 0):
         raise ValueError("fee_rate and slippage_rate must be finite and non-negative")
+    allowed_modes = {"raschke_pullback", "donchian_breakout", "elder_impulse"}
+    if strategy_mode not in allowed_modes:
+        raise ValueError(f"strategy_mode must be one of {sorted(allowed_modes)}")
     one = _validate_rows(candles_1m, "1m")
     five = _validate_rows(candles_5m, "5m")
     fifteen = _validate_rows(candles_15m, "15m")
@@ -93,6 +97,26 @@ def run_scalp_backtest(
         last15 = h15[-1][4]
         trend_long = ema20_15 > ema50_15 and ema20_15 > ema20_15_prev and last15 > ema20_15 and adx15 >= 16
         trend_short = ema20_15 < ema50_15 and ema20_15 < ema20_15_prev and last15 < ema20_15 and adx15 >= 16
+        if strategy_mode == "elder_impulse":
+            # Elder-style impulse confirmation: MACD histogram slope must agree with the trend.
+            macd_values = []
+            fast_series, slow_series = [], []
+            fast_v, slow_v = c15[0], c15[0]
+            for price in c15:
+                fast_v = (2 / 13) * price + (11 / 13) * fast_v
+                slow_v = (2 / 27) * price + (25 / 27) * slow_v
+                fast_series.append(fast_v)
+                slow_series.append(slow_v)
+                macd_values.append(fast_v - slow_v)
+            signal_v = macd_values[0]
+            hist = []
+            for value in macd_values:
+                signal_v = (2 / 10) * value + (8 / 10) * signal_v
+                hist.append(value - signal_v)
+            trend_long = trend_long and len(hist) >= 2 and hist[-1] > hist[-2]
+            trend_short = trend_short and len(hist) >= 2 and hist[-1] < hist[-2]
+        if strategy_mode == "donchian_breakout" and adx15 < 20:
+            trend_long = trend_short = False
         if not (trend_long or trend_short):
             i += 1
             continue
@@ -103,11 +127,34 @@ def run_scalp_backtest(
             i += 1
             continue
         pullback = h5[-1]
-        # Require a touch/reclaim of 5m EMA20 in the direction of the 15m bias.
-        long_pullback = (trend_long and pullback[3] <= ema20_5 + atr5 * 0.20
-                         and pullback[4] > ema20_5 and pullback[4] >= pullback[1])
-        short_pullback = (trend_short and pullback[2] >= ema20_5 - atr5 * 0.20
-                          and pullback[4] < ema20_5 and pullback[4] <= pullback[1])
+        long_pullback = short_pullback = False
+        if strategy_mode == "raschke_pullback":
+            # Raschke-style trend pullback to EMA20, then reclaim.
+            long_pullback = (trend_long and pullback[3] <= ema20_5 + atr5 * 0.20
+                             and pullback[4] > ema20_5 and pullback[4] >= pullback[1])
+            short_pullback = (trend_short and pullback[2] >= ema20_5 - atr5 * 0.20
+                              and pullback[4] < ema20_5 and pullback[4] <= pullback[1])
+        elif strategy_mode == "donchian_breakout":
+            # Donchian channel breakout: current completed 5m close clears prior 20-bar range.
+            channel = h5[-21:-1]
+            if len(channel) == 20:
+                avg_vol = sum(x[5] for x in channel) / 20
+                high_band = max(x[2] for x in channel)
+                low_band = min(x[3] for x in channel)
+                long_pullback = trend_long and pullback[4] > high_band and pullback[5] >= avg_vol * 1.5
+                short_pullback = trend_short and pullback[4] < low_band and pullback[5] >= avg_vol * 1.5
+        else:
+            # Elder-style second screen: 5m Force Index crosses zero after a shallow EMA20 retest.
+            force = [(h5[k][4] - h5[k-1][4]) * h5[k][5] for k in range(1, len(h5))]
+            if len(force) >= 4:
+                force_now = _ema(force[-3:], 2)
+                force_prev = _ema(force[-4:-1], 2)
+                long_pullback = (trend_long and force_prev <= 0 < force_now
+                                 and pullback[3] <= ema20_5 + atr5 * 0.35
+                                 and pullback[4] > ema20_5)
+                short_pullback = (trend_short and force_prev >= 0 > force_now
+                                  and pullback[2] >= ema20_5 - atr5 * 0.35
+                                  and pullback[4] < ema20_5)
         if not (long_pullback or short_pullback):
             i += 1
             continue
@@ -208,7 +255,10 @@ def run_scalp_backtest(
             "fees_usdt": fees, "net_pnl_usdt": net,
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "trend_15m": "bullish" if trend_long else "bearish",
-            "pullback_5m": "ema20_reclaim",
+            "strategy_mode": strategy_mode,
+            "pullback_5m": ("ema20_reclaim" if strategy_mode == "raschke_pullback" else
+                            "donchian_20_breakout" if strategy_mode == "donchian_breakout" else
+                            "force_index_zero_cross"),
             "trigger_1m": "three_bar_breakout",
             "adx_15m": round(adx15, 2),
             "stop_distance_percent": round(stop_pct * 100, 4),
@@ -218,7 +268,12 @@ def run_scalp_backtest(
 
     stats = summarize_trades(trades, initial_equity=500.0)
     return {
-        "symbol": symbol, "strategy": "15m trend filter + 5m EMA20 pullback/reclaim + 1m three-bar breakout; next-1m-open entry",
+        "symbol": symbol, "strategy_mode": strategy_mode,
+        "strategy": {
+            "raschke_pullback": "15m trend/ADX + 5m EMA20 first pullback/reclaim + 1m breakout",
+            "donchian_breakout": "15m trend/ADX>=20 + 5m 20-bar Donchian breakout with volume>=1.5x + 1m confirmation",
+            "elder_impulse": "15m EMA trend + rising/falling MACD histogram + 5m Force Index zero-cross near EMA20 + 1m breakout",
+        }[strategy_mode],
         "candles_used": {"1m": len(one), "5m": len(five), "15m": len(fifteen)},
         "period_start_ms": int(one[0][0]), "period_end_ms": int(one[-1][0]),
         "risk_usdt_per_trade": risk_usdt, "trades": trades, "stats": stats,
@@ -238,7 +293,7 @@ def run_scalp_walk_forward(
     candles_1m: list[list[float]], candles_5m: list[list[float]],
     candles_15m: list[list[float]], *, symbol: str, risk_usdt: float = 15.0,
     fee_rate: float = 0.0006, slippage_rate: float = 0.0005,
-    folds: int = 3,
+    folds: int = 3, strategy_mode: str = "raschke_pullback",
 ) -> dict[str, Any]:
     if not isinstance(folds, int) or not 2 <= folds <= 5:
         raise ValueError("folds must be between 2 and 5")
@@ -271,7 +326,8 @@ def run_scalp_walk_forward(
         })
         all_trades.extend(oos)
     return {
-        "symbol": symbol, "timeframes": ["15m", "5m", "1m"],
+        "symbol": symbol, "strategy_mode": strategy_mode,
+        "timeframes": ["15m", "5m", "1m"],
         "candles_used": {"1m": len(one), "5m": len(candles_5m), "15m": len(candles_15m)},
         "folds": reports, "out_of_sample": summarize_trades(all_trades, initial_equity=500.0),
         "trades": all_trades,
@@ -283,4 +339,37 @@ def run_scalp_walk_forward(
             "Funding, spread, queue position and live execution are not modeled.",
             "No real orders or private account access are used.",
         ],
+    }
+
+
+
+def run_strategy_lab_walk_forward(
+    candles_1m: list[list[float]], candles_5m: list[list[float]],
+    candles_15m: list[list[float]], *, symbol: str, risk_usdt: float = 15.0,
+    fee_rate: float = 0.0006, slippage_rate: float = 0.0005, folds: int = 3,
+) -> dict[str, Any]:
+    """Compare three literature-inspired fixed strategies on identical OOS folds."""
+    modes = ("raschke_pullback", "donchian_breakout", "elder_impulse")
+    results = {}
+    for mode in modes:
+        results[mode] = run_scalp_walk_forward(
+            candles_1m, candles_5m, candles_15m, symbol=symbol,
+            risk_usdt=risk_usdt, fee_rate=fee_rate,
+            slippage_rate=slippage_rate, folds=folds, strategy_mode=mode,
+        )
+    def rank_key(mode: str):
+        stats = results[mode]["out_of_sample"]
+        pf = stats.get("profit_factor")
+        pf_value = float(pf) if isinstance(pf, (int, float)) else 0.0
+        return pf_value, float(stats.get("net_pnl_usdt", 0.0))
+    ranked = sorted(modes, key=rank_key, reverse=True)
+    return {
+        "symbol": symbol,
+        "method": "Three fixed literature-inspired variants compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
+        "risk_usdt_per_trade": risk_usdt,
+        "cost_assumptions": {"fee_rate_per_side": fee_rate, "slippage_rate_per_side": slippage_rate},
+        "strategies": results,
+        "ranking_by_oos_profit_factor_then_net_pnl": ranked,
+        "execution": "paper_only_no_orders_sent",
+        "selection_policy": "No strategy is promoted unless OOS net PnL > 0, profit factor > 1.15, max drawdown < 10%, and at least 50 OOS trades across the test set. This is a research gate, not a guarantee.",
     }
