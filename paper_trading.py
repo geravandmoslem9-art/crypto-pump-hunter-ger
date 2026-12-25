@@ -198,4 +198,3 @@ def summarize_trades(trades: Iterable[dict[str, Any]], initial_equity: float = 5
         "short": side_stats("SHORT"),
         "note": "Historical simulation only; fees, slippage and OHLC candle ambiguity can materially change results.",
     }
-}
