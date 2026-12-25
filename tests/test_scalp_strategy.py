@@ -25,6 +25,12 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         self.assertEqual(result["risk_usdt_per_trade"], 15)
         self.assertIn("max_drawdown_percent", result["stats"])
         self.assertTrue(all(t["execution"] == "paper_only" for t in result["trades"]))
+        if result["trades"]:
+            for field in ("position_notional_usdt", "stop_distance_percent",
+                          "estimated_entry_fee_usdt", "estimated_stop_fee_usdt",
+                          "estimated_round_trip_slippage_usdt"):
+                self.assertIn(field, result["trades"][0])
+            self.assertGreater(result["trades"][0]["position_notional_usdt"], 0)
 
     def test_walk_forward_has_three_sequential_folds(self):
         one = candles(1500, 60_000)
