@@ -150,11 +150,20 @@ private fun fetchBackendDerivativesLines(baseUrl: String, symbol: String): List<
         }
         val oiAvailable = x.optBoolean("open_interest_available", false)
         val oiText = if (oiAvailable) String.format(Locale.US, "%.4f قرارداد/واحد", number(x, "open_interest_contracts")) else "ناموجود"
+        val oiChangeStatus = x.optString("open_interest_change_status")
+        val oiChangeText = if (oiChangeStatus == "available") {
+            val delta = number(x, "open_interest_change_contracts")
+            val pct = number(x, "open_interest_change_pct")
+            String.format(Locale.US, "%+.4f ( %+.3f%% )", delta, pct)
+        } else if (oiChangeStatus == "collecting_baseline") {
+            "در حال جمع‌آوری نمونه؛ در تازه‌سازی بعدی تغییر محاسبه می‌شود"
+        } else "ناموجود"
+        val historyCount = x.optInt("open_interest_history_samples")
         val mark = if (x.isNull("mark_price")) "ناموجود" else fmt(number(x, "mark_price"))
         val index = if (x.isNull("index_price")) "ناموجود" else fmt(number(x, "index_price"))
-        result += "${x.optString("normalized_symbol", x.optString("symbol"))}\nفاندینگ: $fundingText • ${x.optInt("funding_interval_hours")} ساعت\n$fundingMeaning\nOpen Interest: $oiText\nMark: $mark • Index: $index\nگردش ۲۴ساعته: ${usd(number(x, "turnover24"))}"
+        result += "${x.optString("normalized_symbol", x.optString("symbol"))}\nفاندینگ: $fundingText • ${x.optInt("funding_interval_hours")} ساعت\n$fundingMeaning\nOpen Interest: $oiText\nتغییر OI از نمونه قبلی: $oiChangeText • نمونه‌ها: $historyCount\nMark: $mark • Index: $index\nگردش ۲۴ساعته: ${usd(number(x, "turnover24"))}"
     }
-    result += "نکته: Open Interest فقط مقدار لحظه‌ای گزارش‌شده است؛ به‌تنهایی جهت خرید/فروش یا تغییر OI را نشان نمی‌دهد و به‌صورت دلار فرض نشده است. فاندینگ نیز باید همراه قیمت، حجم و ساختار بازار تفسیر شود؛ این داده‌ها به‌تنهایی سیگنال نیستند."
+    result += "نکته: تغییر OI از دو نمونه جمع‌آوری‌شده توسط سرور محاسبه می‌شود؛ حداقل فاصله نمونه‌ها ۶۰ ثانیه است و تاریخچه با راه‌اندازی مجدد سرور پاک می‌شود. افزایش OI به‌تنهایی جهت لانگ/شورت را مشخص نمی‌کند و این داده‌ها به‌تنهایی سیگنال نیستند."
     return result
 }
 
