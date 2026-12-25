@@ -48,8 +48,9 @@ class MultiTimeframeScalpTests(unittest.TestCase):
             {"raschke_pullback", "donchian_breakout", "elder_impulse"},
         )
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
-        for strategy in result["strategies"].values():
+        for mode, strategy in result["strategies"].items():
             self.assertEqual(strategy["execution"], "paper_only_no_orders_sent")
+            self.assertEqual(strategy["strategy_mode"], mode)
             self.assertEqual(len(strategy["folds"]), 3)
 
     def test_risk_budget_cannot_exceed_15(self):
