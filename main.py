@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
-from scalp_strategy import run_scalp_walk_forward
+from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -597,6 +597,53 @@ async def backtest_scalp_walk_forward(request: ScalpWalkForwardRequest):
         raise HTTPException(400, str(err))
     except Exception as err:
         raise HTTPException(502, f"LBank multi-timeframe scalp history unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+
+@app.post("/api/backtest/strategy-lab")
+async def backtest_strategy_lab(request: ScalpWalkForwardRequest):
+    """Compare three literature-inspired LBank futures strategies; no orders."""
+    category = request.category.lower().strip()
+    if category != "linear":
+        raise HTTPException(400, "strategy lab is futures-only (linear)")
+    if not 1000 <= request.limit_1m <= 5000:
+        raise HTTPException(400, "limit_1m must be between 1000 and 5000")
+    if not 500 <= request.limit_5m <= 5000 or not 300 <= request.limit_15m <= 5000:
+        raise HTTPException(400, "higher-timeframe candle limits are outside allowed bounds")
+    if not 2 <= request.folds <= 5:
+        raise HTTPException(400, "folds must be between 2 and 5")
+    if not 0 < request.risk_usdt <= 15:
+        raise HTTPException(400, "risk_usdt must be greater than 0 and no more than 15")
+    raw_symbol = request.symbol.strip()
+    if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    exchange_symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
+            one, five, fifteen = await asyncio.gather(
+                fetch_lbank_ohlcv(session, exchange_symbol, "linear", "1m", request.limit_1m),
+                fetch_lbank_ohlcv(session, exchange_symbol, "linear", "5m", request.limit_5m),
+                fetch_lbank_ohlcv(session, exchange_symbol, "linear", "15m", request.limit_15m),
+            )
+        report = run_strategy_lab_walk_forward(
+            one, five, fifteen, symbol=raw_symbol, risk_usdt=request.risk_usdt,
+            fee_rate=request.fee_rate, slippage_rate=request.slippage_rate,
+            folds=request.folds,
+        )
+        report.update({
+            "exchange": "LBank", "market_type": "linear",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "timeframe_roles": {
+                "15m": "trend and momentum regime",
+                "5m": "strategy-specific pullback, Force Index or Donchian setup",
+                "1m": "confirmation trigger; entry at next candle open",
+            },
+        })
+        return report
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"LBank strategy lab history unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 class WalkForwardBacktestRequest(BaseModel):
