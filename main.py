@@ -37,6 +37,10 @@ app.add_middleware(
 exchange = None
 exchange_lock = asyncio.Lock()
 
+# Short-lived in-process history; resets on service restart.
+DERIVATIVES_HISTORY = {}
+DERIVATIVES_HISTORY_MAX_SAMPLES = 48
+
 
 async def get_exchange():
     global exchange
@@ -1784,17 +1788,41 @@ async def derivatives_metrics(symbol: str = "", limit: int = 25):
             funding_context = "negative_funding_shorts_pay"
         else:
             funding_context = "near_neutral"
+        history_key = row["symbol"].upper().replace("_", "")
+        history = DERIVATIVES_HISTORY.setdefault(history_key, [])
+        now_epoch = time.time()
+        if oi is not None:
+            # Avoid duplicate samples from rapid refreshes; normal app refresh is every 5 minutes.
+            if not history or now_epoch - history[-1]["observed_at"] >= 60:
+                history.append({
+                    "observed_at": now_epoch,
+                    "open_interest_contracts": oi,
+                    "last_price": row.get("last"),
+                })
+                del history[:-DERIVATIVES_HISTORY_MAX_SAMPLES]
+        previous = history[-2] if len(history) >= 2 else None
+        oi_change = oi - previous["open_interest_contracts"] if oi is not None and previous else None
+        oi_change_pct = (
+            oi_change / previous["open_interest_contracts"] * 100
+            if oi_change is not None and previous["open_interest_contracts"] not in (0, None)
+            else None
+        )
         output.append({
             **row,
             "funding_rate_pct": round(rate * 100, 6) if rate is not None else None,
             "funding_context": funding_context,
             "open_interest_status": "available_snapshot" if oi is not None else "unavailable",
+            "open_interest_change_contracts": round(oi_change, 8) if oi_change is not None else None,
+            "open_interest_change_pct": round(oi_change_pct, 6) if oi_change_pct is not None else None,
+            "open_interest_previous_observed_at": datetime.fromtimestamp(previous["observed_at"], timezone.utc).isoformat() if previous else None,
+            "open_interest_history_samples": len(history),
+            "open_interest_change_status": "available" if oi_change is not None else ("collecting_baseline" if oi is not None else "unavailable"),
         })
     return {
         "ok": True, "status": "ok" if output else "no_matching_liquid_market",
         "category": "linear", "symbol": symbol or None,
         "markets_count": len(output), "markets": output,
-        "note": "Open interest is a point-in-time contract-quantity snapshot, not a USD notional or a directional signal. Funding is per the market's stated interval.",
+        "note": "Open interest is a contract-quantity snapshot, not USD notional. Change compares the last two samples collected by this running service (minimum 60 seconds apart; max 48 samples) and resets on service restart. Neither OI nor funding alone is a directional signal.",
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
