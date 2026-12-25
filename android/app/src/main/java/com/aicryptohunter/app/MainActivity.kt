@@ -605,6 +605,22 @@ private fun analyzeOneAsset(raw: String, category: String, timeframe: String): L
 }
 
 private val trackedPeople = listOf("elon musk","vitalik","cz","changpeng zhao","donald trump","jerome powell","michael saylor","arthur hayes","justin sun","cathie wood")
+private val breakingNewsTerms = listOf("breaking", "urgent", "just in", "hack", "exploit", "hacked", "security breach", "bankrupt", "insolvency", "liquidation", "halted", "suspended")
+private val marketNewsTerms = listOf("federal reserve", "fed ", "interest rate", "inflation", "cpi", "fomc", "etf", "sec ", "regulation", "regulatory", "congress", "treasury", "macro", "tariff", "recession", "dollar index")
+private val projectNewsTerms = listOf("listing", "delisting", "mainnet", "testnet", "upgrade", "protocol", "partnership", "integration", "token", "airdrop", "exchange", "binance", "coinbase", "lbank", "ethereum", "bitcoin", "solana", "launch")
+private fun categorizedNewsLines(label: String, articles: List<Article>): List<String> {
+    val result = ArrayList<String>()
+    result.add("اخبار دسته «$label»: ${articles.size}")
+    result.add("ترجمهٔ فارسی در صورت دسترسی نمایش داده می‌شود؛ متن اصلی و پیوند منبع در هر خبر حفظ شده است. دسته‌بندی خودکار است و ممکن است نیاز به بررسی انسانی داشته باشد.")
+    if (articles.isEmpty()) result.add("در خبرهای دریافت‌شده، موردی با معیارهای این دسته پیدا نشد.")
+    articles.forEach { a ->
+        result.add("📰 ${a.title}\\n${a.description.take(350)}\\nمنبع: ${a.source} • ${a.published}\\nمتن اصلی: ${a.originalTitle.take(220)}\\n${a.url}")
+    }
+    return result
+}
+private fun articleMatches(article: Article, terms: List<String>): Boolean =
+    terms.any { term -> article.text.contains(term, ignoreCase = true) }
+
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme(colorScheme = darkColorScheme()) { HunterScreen() } } }
@@ -612,7 +628,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","خریدهای بزرگ","LBank","DEX","تحلیل ارز")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -644,12 +660,24 @@ private fun HunterScreen() {
                                 r.signals.map { s -> s.symbol+" • "+(if(s.side=="LONG") "لانگ" else "شورت")+" • امتیاز "+s.score+"/100\nورود "+fmt(s.entry)+" | حدضرر "+fmt(s.stop)+"\nهدف‌ها "+fmt(s.target1)+" / "+fmt(s.target2)+"\nنسبت سود به زیان "+String.format(Locale.US,"%.2fR",abs(s.target1-s.entry)/abs(s.entry-s.stop))+"\nRSI "+s.rsi+" | حجم "+s.volumeRatio+"x\n"+s.decisionReason+"\n"+s.reasons.joinToString("؛ ") }
                         }
                         2 -> {
-                            val n=fetchNews(); val people=n.filter { a -> trackedPeople.any { a.text.contains(it) } }
-                            listOf("اخبار افراد شاخص: "+people.size,"کل اخبار: "+n.size) + people.map { "⭐ "+it.title+"\n"+it.description.take(220)+"\n"+it.source+" • "+it.published+"\n"+it.url } + n.map { it.title+"\n"+it.description.take(160)+"\n"+it.source+" • "+it.published+"\n"+it.url }
+                            val n=fetchNews()
+                            categorizedNewsLines("افراد اثرگذار", n.filter { a -> trackedPeople.any { a.text.contains(it, ignoreCase=true) } })
                         }
-                        3 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." } }
-                        4 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
-                        5 -> dexLines()
+                        3 -> {
+                            val n=fetchNews()
+                            categorizedNewsLines("اقتصاد و بازار کلان", n.filter { articleMatches(it, marketNewsTerms) })
+                        }
+                        4 -> {
+                            val n=fetchNews()
+                            categorizedNewsLines("پروژه‌ها و صرافی‌ها", n.filter { articleMatches(it, projectNewsTerms) })
+                        }
+                        5 -> {
+                            val n=fetchNews()
+                            categorizedNewsLines("فوری و هشدارهای مهم", n.filter { articleMatches(it, breakingNewsTerms) })
+                        }
+                        6 -> { val w=fetchWhales().sortedByDescending { it.usd }; listOf("رویدادها: "+w.size,"مرتب‌سازی بر اساس ارزش دلاری؛ داده عمومی Blockmetric هویت نهنگ را اثبات نمی‌کند و ورود/خروج صرافی لزوماً خرید/فروش نیست.") + w.map { it.asset+" • "+(when(it.type.lowercase(Locale.US)){ "dex_buy" -> "خرید در صرافی غیرمتمرکز"; "dex_sell" -> "فروش در صرافی غیرمتمرکز"; "exchange_in" -> "ورود به صرافی"; "exchange_out" -> "خروج از صرافی"; "big_trade" -> "معامله بزرگ"; "perp_position" -> "موقعیت قرارداد دائمی"; else -> "رویداد بزرگ ثبت‌شده" })+" • "+usd(it.usd)+"\\n"+it.title+"\\nجزئیات خام رویداد از منبع عمومی دریافت شده؛ جهت خرید یا فروش فقط در صورت تأیید نوع رویداد قابل برداشت است." } }
+                        7 -> marketLines("spot").map { "اسپات • "+it } + marketLines("linear").map { "فیوچرز • "+it }
+                        8 -> dexLines()
                         else -> analyzeOneAsset(symbolInput, manualCategory, timeframe)
                     }
                 }
@@ -684,14 +712,14 @@ private fun HunterScreen() {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             tabs.forEachIndexed { i,t -> FilterChip(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "در حال دریافت اطلاعات..."},label={Text(t)}) }
         }
-        if (tab == 0 || tab == 1 || tab == 6) {
+        if (tab == 0 || tab == 1 || tab == 9) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=4.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 listOf("15m" to "۱۵ دقیقه", "1h" to "۱ ساعت", "4h" to "۴ ساعت").forEach { (value, label) ->
                     FilterChip(selected=timeframe==value,onClick={if(timeframe!=value){timeframe=value;lines=emptyList();status="تایم‌فریم تغییر کرد؛ اسکن تازه آغاز می‌شود."}},label={Text(label)})
                 }
             }
         }
-        if (tab == 6) {
+        if (tab == 9) {
             OutlinedTextField(value = symbolInput, onValueChange = { symbolInput = it.uppercase(Locale.US) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
                 label = { Text("نماد ارز؛ مثل BTC، ETH یا SOLUSDT") })
@@ -732,10 +760,13 @@ private fun HunterScreen() {
                     Text(when(tab){
                         0 -> "اسکن قراردادهای دائمی LBank در ۱۵ دقیقه و ۱ ساعت، همراه با حجم، RSI، خبر و جریان بزرگ."
                         1 -> "اسکن مستقل بازار اسپات LBank با تحلیل و سطوح اختصاصی."
-                        2 -> "اخبار عمومی و جداسازی خبرهایی که نام افراد اثرگذار بازار در آن‌ها آمده است."
-                        3 -> "رویدادهای بزرگ خرید/فروش و جابه‌جایی؛ نه ادعای شناسایی قطعی کیف‌پول نهنگ."
-                        4 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
-                        5 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
+                        2 -> "خبرهای مربوط به افراد اثرگذار بازار رمزارز."
+                        3 -> "اخبار فدرال رزرو، تورم، ETF، قوانین و اقتصاد کلان."
+                        4 -> "خبرهای لیست‌شدن، به‌روزرسانی پروژه‌ها، همکاری‌ها و صرافی‌ها."
+                        5 -> "هشدارهای فوری امنیتی، هک، توقف خدمات و رویدادهای پرریسک."
+                        6 -> "رویدادهای بزرگ خرید/فروش و جابه‌جایی؛ نه ادعای شناسایی قطعی کیف‌پول نهنگ."
+                        7 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
+                        8 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
@@ -765,7 +796,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◎","▣","◇","⌕")[i])},label={Text(t,maxLines=1)}) }
+            tabs.forEachIndexed { i,t -> NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(listOf("↗","◈","◉","◌","◇","!","◎","▣","⌕","⌕")[i])},label={Text(t,maxLines=1)}) }
         }
     }
 }
