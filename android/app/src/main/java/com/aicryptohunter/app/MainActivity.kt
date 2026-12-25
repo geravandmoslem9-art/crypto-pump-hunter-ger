@@ -972,9 +972,10 @@ private fun paperNetPnl(t: PaperTrade): Double {
 private fun paperPortfolioLines(context: Context): List<String> {
     val trades = readPaperTrades(context)
     if (trades.isEmpty()) return listOf(
-        "سرمایه اولیه فرضی: ۵۰۰ دلار • حداکثر زیان هر معامله: ۱۰ دلار",
-        "سقف ریسک اسمی هم‌زمان: ۲۰ دلار • حداکثر ۲ معامله باز.",
-        "هنوز سیگنال واجد شرایطی برای ثبت خودکار پیدا نشده است.",
+        "حساب آزمایشی LBank • سرمایه آغازین: ۵۰۰ USDT",
+        "ریسک برنامه‌ریزی‌شده هر معامله: ۱۰ USDT • حداکثر ۲ معامله باز",
+        "کارمزد هر سمت: ۰٫۰۶٪ • لغزش قیمت هر سمت: ۰٫۰۵٪",
+        "هنوز سیگنال واجد شرایطی برای ثبت آزمایشی پیدا نشده است.",
         "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود."
     )
     val prices = mutableMapOf<String, Double>()
@@ -995,25 +996,53 @@ private fun paperPortfolioLines(context: Context): List<String> {
         if (live != null) updatePaperTrade(t, live) else t
     }
     writePaperTrades(context, updated)
-    val open = updated.count { it.status == "OPEN" }
-    val closed = updated.count { it.status == "CLOSED" }
-    val pnl = updated.sumOf { paperNetPnl(it) }
+
+    val openTrades = updated.filter { it.status == "OPEN" }
+    val closedTrades = updated.filter { it.status == "CLOSED" }.sortedBy { it.createdAt }
+    val closedPnls = closedTrades.map { paperNetPnl(it) }
+    val wins = closedPnls.count { it > 0.0 }
+    val losses = closedPnls.count { it < 0.0 }
+    val realizedPnl = closedPnls.sum()
+    val unrealizedPnl = openTrades.sumOf { paperNetPnl(it) }
+    val totalPnl = realizedPnl + unrealizedPnl
+    val equity = 500.0 + totalPnl
+    val winRate = if (closedTrades.isNotEmpty()) wins * 100.0 / closedTrades.size else 0.0
+    val grossWins = closedPnls.filter { it > 0.0 }.sum()
+    val grossLosses = -closedPnls.filter { it < 0.0 }.sum()
+    val profitFactor = when {
+        grossLosses > 0.0 -> "%.2f".format(Locale.US, grossWins / grossLosses)
+        grossWins > 0.0 -> "∞"
+        else -> "—"
+    }
+    val expectancy = if (closedPnls.isNotEmpty()) realizedPnl / closedPnls.size else 0.0
+    var curve = 500.0
+    var peak = curve
+    var maxDrawdown = 0.0
+    closedPnls.forEach { pnl ->
+        curve += pnl
+        if (curve > peak) peak = curve
+        if (peak > 0.0) maxDrawdown = max(maxDrawdown, (peak - curve) / peak * 100.0)
+    }
     val lines = arrayListOf(
-        "سرمایه اولیه فرضی: ۵۰۰ دلار • حداکثر زیان هر معامله: ۱۰ دلار",
-        "کل معاملات: ${updated.size} • باز: $open • بسته: $closed",
-        "سود/زیان خالص تحقق‌یافته و شناور: ${"%.4f".format(Locale.US, pnl)} دلار",
-        "کارمزد هر سمت: ۰٫۰۶٪ • اسلیپیج هر سمت: ۰٫۰۵٪",
-        "پایش با آخرین قیمت بازار انجام می‌شود؛ ترتیب برخورد درون کندل قابل اثبات نیست."
+        "حساب آزمایشی LBank • سرمایه آغازین: ۵۰۰٫۰۰ USDT",
+        "ارزش فعلی حساب با سود/زیان شناور: ${"%.2f".format(Locale.US, equity)} USDT • بازده کل: ${"%.2f".format(Locale.US, totalPnl / 500.0 * 100.0)}٪",
+        "سود/زیان تحقق‌یافته: ${"%.4f".format(Locale.US, realizedPnl)} USDT • شناور پس از هزینه خروج تخمینی: ${"%.4f".format(Locale.US, unrealizedPnl)} USDT",
+        "معاملات بسته: ${closedTrades.size} • برد: $wins • باخت: $losses • باز: ${openTrades.size}",
+        "نرخ برد معاملات بسته: ${"%.2f".format(Locale.US, winRate)}٪ • امید ریاضی هر معامله بسته: ${"%.4f".format(Locale.US, expectancy)} USDT",
+        "Profit Factor: $profitFactor • حداکثر افت سرمایه تحقق‌یافته: ${"%.2f".format(Locale.US, maxDrawdown)}٪",
+        "ریسک برنامه‌ریزی‌شده هر معامله: ۱۰ USDT • سقف ریسک اسمی هم‌زمان: ۲۰ USDT",
+        "کارمزد هر سمت: ۰٫۰۶٪ • لغزش قیمت هر سمت: ۰٫۰۵٪",
+        "قیمت‌ها از تیکرهای LBank دریافت می‌شوند؛ این حساب شبیه‌سازی است و سفارش واقعی ارسال نمی‌کند."
     )
-    if (errors.isNotEmpty()) lines.add("هشدار دریافت قیمت: " + errors.joinToString("؛ "))
+    if (closedTrades.isEmpty()) lines.add("برای ارزیابی نرخ برد و Profit Factor هنوز معامله بسته‌شده کافی وجود ندارد.")
+    if (errors.isNotEmpty()) lines.add("هشدار دریافت قیمت؛ برخی پوزیشن‌ها با آخرین قیمت ذخیره‌شده نمایش داده می‌شوند: " + errors.joinToString("؛ "))
     updated.sortedByDescending { it.createdAt }.forEach { t ->
         val sideFa = if (t.side == "LONG") "لانگ" else "شورت"
         val statusFa = if (t.status == "OPEN") "باز" else "بسته • ${t.exitReason}"
-        lines.add("${t.symbol} • ${if (t.category == "linear") "فیوچرز" else "اسپات"} • $sideFa • $statusFa\nورود: ${fmt(t.entry)} • آخرین قیمت: ${fmt(t.lastPrice)}\nحد ضرر: ${fmt(t.stop)} • اهداف: ${fmt(t.tp1)} / ${fmt(t.tp2)}\nهدف اول: ${if (t.tp1Hit) "ثبت شد" else "در انتظار"} • سود/زیان خالص: ${"%.4f".format(Locale.US, paperNetPnl(t))} دلار")
+        lines.add("${t.symbol} • ${if (t.category == "linear") "فیوچرز" else "اسپات"} • $sideFa • $statusFa\nورود: ${fmt(t.entry)} • آخرین قیمت: ${fmt(t.lastPrice)}\nحد ضرر: ${fmt(t.stop)} • اهداف: ${fmt(t.tp1)} / ${fmt(t.tp2)}\nهدف اول: ${if (t.tp1Hit) "ثبت شد" else "در انتظار"} • سود/زیان خالص: ${"%.4f".format(Locale.US, paperNetPnl(t))} USDT")
     }
     return lines
 }
-
 
 private fun runStrategyBacktest(symbolInput: String, category: String, timeframe: String, limit: Int): List<String> {
     val raw = symbolInput.trim().uppercase(Locale.US)
