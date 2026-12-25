@@ -703,10 +703,14 @@ private fun capturePaperSignal(context: Context, signal: Signal, category: Strin
     val trades = readPaperTrades(context)
     if (trades.any { it.status == "OPEN" && it.symbol == signal.symbol && it.category == category && it.side == signal.side }) return
     if (trades.count { it.status == "OPEN" } >= 20) return
-    val stopFraction = abs(signal.entry - signal.stop) / signal.entry
-    if (stopFraction <= 0.0) return
-    val notional = PAPER_RISK_USD / stopFraction
-    val qty = notional / signal.entry
+    val entryFill = signal.entry * if (signal.side == "LONG") (1.0 + PAPER_SLIPPAGE) else (1.0 - PAPER_SLIPPAGE)
+    val stopFill = signal.stop * if (signal.side == "LONG") (1.0 - PAPER_SLIPPAGE) else (1.0 + PAPER_SLIPPAGE)
+    val grossLossPerUnit = if (signal.side == "LONG") entryFill - stopFill else stopFill - entryFill
+    val costPerUnit = grossLossPerUnit + (entryFill + stopFill) * PAPER_FEE_RATE
+    if (costPerUnit <= 0.0) return
+    // Size the position so the planned stop loss includes estimated fees and slippage.
+    val qty = PAPER_RISK_USD / costPerUnit
+    val notional = qty * signal.entry
     val now = System.currentTimeMillis()
     val id = "${category}_${signal.symbol}_${signal.side}_$now"
     trades.add(PaperTrade(id, signal.symbol, category, signal.side, timeframe, signal.entry, signal.stop,
