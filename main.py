@@ -1221,6 +1221,7 @@ async def _fetch_full_article_text(session, url):
 NEWS_TRANSLATION_CACHE = {}
 NEWS_TRANSLATION_CACHE_TTL = 86400
 NEWS_TRANSLATION_SEMAPHORE = asyncio.Semaphore(4)
+ARTICLE_FETCH_SEMAPHORE = asyncio.Semaphore(3)
 
 
 def _translation_chunks(value, max_chars=2400):
@@ -1286,8 +1287,9 @@ async def _translate_news_items(items):
             original_title = item.get("title", "")
             original_summary = item.get("summary") or item.get("description", "")
             original_article = item.get("article_text") or ""
-            if len(original_article) < 500 and item.get("url"):
-                fetched = await _fetch_full_article_text(session, item.get("url"))
+            if len(original_article) < 500 and item.get("url") and item.get("_fetch_full_article", True):
+                async with ARTICLE_FETCH_SEMAPHORE:
+                    fetched = await _fetch_full_article_text(session, item.get("url"))
                 if len(fetched) > len(original_article):
                     original_article = fetched
             title_fa, summary_fa, article_fa = await asyncio.gather(
@@ -1320,7 +1322,7 @@ async def _translate_news_items(items):
                 "article_translation_status": article_status,
                 "translation_status": "translated" if translated_ok(original_title, title_fa) and translated_ok(original_summary, summary_fa) and (article_ok or not original_article) else "partial_or_unavailable",
             }
-        return await asyncio.gather(*(translate_item(item) for item in items))
+        return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 8}) for index, item in enumerate(items)))
 
 
 def _parse_news_time(value):
