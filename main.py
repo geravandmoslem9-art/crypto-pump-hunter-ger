@@ -1802,7 +1802,8 @@ async def derivatives_metrics(symbol: str = "", limit: int = 25):
                 })
                 del history[:-DERIVATIVES_HISTORY_MAX_SAMPLES]
                 added_sample = True
-        previous = (history[-2] if len(history) >= 2 else None) if added_sample else (history[-1] if history else None)
+        # Only report a change after two distinct samples at least 60 seconds apart.
+        previous = history[-2] if added_sample and len(history) >= 2 else None
         oi_change = oi - previous["open_interest_contracts"] if oi is not None and previous else None
         oi_change_pct = (
             oi_change / previous["open_interest_contracts"] * 100
