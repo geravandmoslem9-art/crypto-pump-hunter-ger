@@ -1032,7 +1032,11 @@ private fun paperPortfolioLines(context: Context): List<String> {
         "کارمزد هر سمت: ۰٫۰۶٪ • لغزش قیمت هر سمت: ۰٫۰۵٪",
         "هنوز سیگنال واجد شرایطی برای ثبت آزمایشی پیدا نشده است.",
         "فقط سیگنال‌های تأییدشده با امتیاز حداقل ۸۵ ثبت می‌شوند؛ هیچ سفارش واقعی ارسال نمی‌شود.",
-        try { val remote = fetchRemotePaperAccount(context); "ذخیره دائمی سرور فعال • ${remote.optInt("total_trades")} معامله ثبت‌شده" } catch (_: Exception) { "اتصال به دفتر دائمی سرور هنوز تأیید نشده است." }
+        try {
+            val remote = fetchRemotePaperAccount(context)
+            val remoteCount = remote.optInt("total_trades")
+            "ذخیره دائمی سرور فعال • $remoteCount معامله ثبت‌شده"
+        } catch (_: Exception) { "اتصال به دفتر دائمی سرور هنوز تأیید نشده است." }
     )
     val prices = mutableMapOf<String, Double>()
     val errors = ArrayList<String>()
@@ -1054,9 +1058,11 @@ private fun paperPortfolioLines(context: Context): List<String> {
     writePaperTrades(context, updated)
     val remoteSyncStatus = try {
         val remote = syncPaperTradesToBackend(context, updated)
-        "ذخیره دائمی سرور: تأیید شد • ${remote.optInt("total_trades")} معامله ثبت‌شده"
+        val remoteCount = remote.optInt("total_trades")
+        "ذخیره دائمی سرور: تأیید شد • $remoteCount معامله ثبت‌شده"
     } catch (e: Exception) {
-        "هشدار: همگام‌سازی دفتر دائمی انجام نشد؛ داده محلی حفظ شده است (${e.message ?: "خطای شبکه"})."
+        val errorText = e.message ?: "خطای شبکه"
+        "هشدار: همگام‌سازی دفتر دائمی انجام نشد؛ داده محلی حفظ شده است ($errorText)."
     }
 
     val openTrades = updated.filter { it.status == "OPEN" }
