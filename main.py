@@ -146,61 +146,82 @@ def atr(candles, period=14):
 
 
 async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
-    """Fetch LBank candles with a tiny TTL cache to speed repeat scans safely."""
+    """Fetch up to 5000 LBank candles by paging backward with endTime."""
     symbol = symbol.lower() if category == "spot" else symbol.upper()
-    cache_key = (category, symbol, timeframe, min(int(limit), 1000))
+    requested = max(1, min(int(limit), 5000))
+    cache_key = (category, symbol, timeframe, requested)
     cached = _cache_get(CANDLE_CACHE, cache_key, CANDLE_CACHE_TTL_SECONDS)
     if cached is not None:
         return cached
-    payload = {
-        "category": category,
-        "symbol": symbol,
-        "interval": timeframe,
-        "limit": min(int(limit), 1000),
-        "type": "market",
-    }
+
     url = "https://openapi.lbank.com/api/v3/market/kline"
-    headers = {
-        "Content-Type": "application/json",
-        "ex-timestamp": str(time.time_ns()),
-    }
-    async with session.post(url, json=payload, headers=headers) as response:
-        raw = await response.text()
-        if response.status != 200:
-            raise RuntimeError(f"LBank HTTP {response.status} for {symbol}: {raw[:300]}")
-    try:
-        body = json.loads(raw)
-    except json.JSONDecodeError as err:
-        raise RuntimeError(f"LBank returned non-JSON for {symbol}: {raw[:200]}") from err
-    if not isinstance(body, dict) or str(body.get("code")) != "200":
-        raise RuntimeError(f"LBank API error for {symbol}: {raw[:300]}")
-    data = body.get("data") or {}
-    rows = data.get("list", []) if isinstance(data, dict) else data
-    candles = []
-    for row in rows:
+    headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
+    collected = {}
+    end_time = None
+    page_size = min(requested, 1000)
+
+    while len(collected) < requested:
+        page_limit = min(1000, requested - len(collected))
+        payload = {
+            "category": category, "symbol": symbol, "interval": timeframe,
+            "limit": page_limit, "type": "market",
+        }
+        if end_time is not None:
+            payload["endTime"] = end_time
+
+        async with session.post(url, json=payload, headers=headers) as response:
+            raw = await response.text()
+            if response.status != 200:
+                raise RuntimeError(f"LBank HTTP {response.status} for {symbol}: {raw[:300]}")
         try:
-            if isinstance(row, dict):
-                timestamp = int(float(row.get("timestamp", row.get("ts", row.get("time", 0)))))
+            body = json.loads(raw)
+        except json.JSONDecodeError as err:
+            raise RuntimeError(f"LBank returned non-JSON for {symbol}: {raw[:200]}") from err
+        if not isinstance(body, dict) or str(body.get("code")) != "200":
+            raise RuntimeError(f"LBank API error for {symbol}: {raw[:300]}")
+
+        data = body.get("data") or {}
+        rows = data.get("list", []) if isinstance(data, dict) else data
+        page = []
+        for row in rows:
+            try:
+                if isinstance(row, dict):
+                    timestamp = int(float(row.get("timestamp", row.get("ts", row.get("time", 0)))))
+                    values = [
+                        float(row.get("open", row.get("o"))),
+                        float(row.get("high", row.get("h"))),
+                        float(row.get("low", row.get("l"))),
+                        float(row.get("close", row.get("c"))),
+                        float(row.get("qty", row.get("volume", row.get("amount", row.get("v", 0)))) or 0),
+                    ]
+                else:
+                    timestamp = int(float(row[0]))
+                    values = [float(v) for v in row[1:6]]
                 if timestamp < 1000000000000:
                     timestamp *= 1000
-                candles.append([
-                    timestamp,
-                    float(row.get("open", row.get("o"))),
-                    float(row.get("high", row.get("h"))),
-                    float(row.get("low", row.get("l"))),
-                    float(row.get("close", row.get("c"))),
-                    float(row.get("qty", row.get("volume", row.get("amount", row.get("v", 0)))) or 0),
-                ])
-            else:
-                timestamp = int(float(row[0]))
-                if timestamp < 1000000000000:
-                    timestamp *= 1000
-                candles.append([timestamp, *[float(v) for v in row[1:6]]])
-        except (KeyError, TypeError, ValueError, IndexError):
-            continue
-    candles.sort(key=lambda x: x[0])
+                if timestamp > 0 and len(values) == 5 and all(isfinite(v) for v in values):
+                    page.append([timestamp, *values])
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+
+        if not page:
+            break
+        for candle in page:
+            collected[candle[0]] = candle
+
+        oldest = min(c[0] for c in page)
+        if end_time is not None and oldest >= end_time:
+            break
+        end_time = oldest - 1
+        if len(page) < page_limit:
+            break
+        if len(collected) >= requested:
+            break
+        await asyncio.sleep(0.12)
+
+    candles = sorted(collected.values(), key=lambda x: x[0])[-requested:]
     if not candles:
-        raise RuntimeError(f"LBank returned zero valid candles for {symbol} {timeframe}: {raw[:200]}")
+        raise RuntimeError(f"LBank returned zero valid candles for {symbol} {timeframe}")
     _cache_set(CANDLE_CACHE, cache_key, candles)
     return [row[:] for row in candles]
 
