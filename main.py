@@ -1034,6 +1034,10 @@ async def scan_large_trade_flows(category: str = "both", min_notional_usdt: floa
 NEWS_FEEDS = [
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("The Block", "https://www.theblock.co/rss.xml"),
+    ("Bitcoin.com News", "https://news.bitcoin.com/feed/"),
+    ("Ethereum Foundation", "https://blog.ethereum.org/feed.xml"),
+    ("The Defiant", "https://thedefiant.io/feed"),
     ("Decrypt", "https://decrypt.co/feed"),
     ("CryptoSlate", "https://cryptoslate.com/feed/"),
     ("Bitcoin Magazine", "https://bitcoinmagazine.com/feed"),
