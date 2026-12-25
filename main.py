@@ -1791,6 +1791,7 @@ async def derivatives_metrics(symbol: str = "", limit: int = 25):
         history_key = row["symbol"].upper().replace("_", "")
         history = DERIVATIVES_HISTORY.setdefault(history_key, [])
         now_epoch = time.time()
+        added_sample = False
         if oi is not None:
             # Avoid duplicate samples from rapid refreshes; normal app refresh is every 5 minutes.
             if not history or now_epoch - history[-1]["observed_at"] >= 60:
@@ -1800,7 +1801,8 @@ async def derivatives_metrics(symbol: str = "", limit: int = 25):
                     "last_price": row.get("last"),
                 })
                 del history[:-DERIVATIVES_HISTORY_MAX_SAMPLES]
-        previous = history[-2] if len(history) >= 2 else None
+                added_sample = True
+        previous = (history[-2] if len(history) >= 2 else None) if added_sample else (history[-1] if history else None)
         oi_change = oi - previous["open_interest_contracts"] if oi is not None and previous else None
         oi_change_pct = (
             oi_change / previous["open_interest_contracts"] * 100
