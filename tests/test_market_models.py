@@ -39,7 +39,7 @@ class IndependentMarketModelTests(unittest.TestCase):
 
     def test_four_hour_aggregation_uses_only_complete_bars(self):
         hourly = candles(300, 3600000)
-        aggregated = aggregate_four_hour(hourly)
+        aggregated = aggregate_four_hour(hourly, now_ms=int(hourly[-1][0] + 3600000))
         self.assertGreaterEqual(len(aggregated), 60)
         self.assertTrue(all(int(row[0]) % 14400000 == 0 for row in aggregated))
         self.assertTrue(all(int(aggregated[i][0])-int(aggregated[i-1][0]) == 14400000
