@@ -49,15 +49,21 @@ class MultiTimeframeScalpTests(unittest.TestCase):
         result = run_strategy_lab_walk_forward(
             one, five, fifteen, symbol="BTCUSDT", risk_usdt=15, folds=3
         )
-        self.assertEqual(
-            set(result["strategies"]),
-            {"adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse"},
-        )
+        base_modes = {"adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse"}
+        expected = base_modes | {f"reverse_{mode}" for mode in base_modes}
+        self.assertEqual(set(result["strategies"]), expected)
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
-        for mode, strategy in result["strategies"].items():
+        self.assertEqual(set(result["original_modes"]), base_modes)
+        self.assertEqual(set(result["reversed_modes"]), {f"reverse_{mode}" for mode in base_modes})
+        for key, strategy in result["strategies"].items():
             self.assertEqual(strategy["execution"], "paper_only_no_orders_sent")
-            self.assertEqual(strategy["strategy_mode"], mode)
             self.assertEqual(len(strategy["folds"]), 3)
+            if key.startswith("reverse_"):
+                self.assertEqual(strategy["direction_mode"], "reversed")
+                self.assertEqual(strategy["strategy_mode"], key.removeprefix("reverse_"))
+            else:
+                self.assertEqual(strategy["direction_mode"], "original")
+                self.assertEqual(strategy["strategy_mode"], key)
 
     def test_risk_budget_cannot_exceed_15(self):
         with self.assertRaisesRegex(ValueError, "no more than 15"):
