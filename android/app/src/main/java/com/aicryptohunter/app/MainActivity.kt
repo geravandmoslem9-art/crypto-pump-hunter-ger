@@ -1728,7 +1728,8 @@ private fun HunterScreen() {
     var backtestSymbol by remember { mutableStateOf("BTC") }
     var backtestCategory by remember { mutableStateOf("linear") }
     var backtestTimeframe by remember { mutableStateOf("4h") }
-    var backtestLimit by remember { mutableIntStateOf(1000) }\n    var marketModel by remember { mutableStateOf("futures") }
+    var backtestLimit by remember { mutableIntStateOf(1000) }
+    var marketModel by remember { mutableStateOf("futures") }
     var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var backendUrl by remember { mutableStateOf(context.getSharedPreferences("backend_settings", Context.MODE_PRIVATE).getString("base_url", "https://crypto-hunter-api-production.up.railway.app") ?: "https://crypto-hunter-api-production.up.railway.app") }
@@ -1795,7 +1796,8 @@ private fun HunterScreen() {
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
-                        15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)\n                        16 -> runMarketModelBacktestLines(backendUrl, backtestSymbol, marketModel)
+                        15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)
+                        16 -> runMarketModelBacktestLines(backendUrl, backtestSymbol, marketModel)
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -1873,7 +1875,8 @@ private fun HunterScreen() {
                     val menuGroups = listOf(
                         "بازار و تحلیل" to listOf(0,1,9,14,13,11,10),
                         "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
-                        "صرافی و منابع داده" to listOf(7,8,12),\n                        "آزمایش و ارزیابی" to listOf(16,15,11)
+                        "صرافی و منابع داده" to listOf(7,8,12),
+                        "آزمایش و ارزیابی" to listOf(16,15,11)
                     )
                     menuGroups.forEach { group ->
                         Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
@@ -1894,7 +1897,8 @@ private fun HunterScreen() {
                                         Column(Modifier.weight(1f)) {
                                             Text(tabs[i], color=if(tab==i) sectionColors[i] else Color(0xFFE2E8F0), fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Medium, fontSize=13.sp)
                                             Text(when(i) {
-                                                0 -> "سیگنال و قراردادهای دائمی"\n                                                16 -> "آزمون سه موتور فیوچرز، اسپات و میم‌کوین"
+                                                0 -> "سیگنال و قراردادهای دائمی"
+                                                16 -> "آزمون سه موتور فیوچرز، اسپات و میم‌کوین"
                                                 1 -> "بازار نقدی و فرصت‌ها"
                                                 2,3,4,5 -> "رصد خبر و رویدادهای اثرگذار"
                                                 6 -> "جریان معاملات بزرگ"
@@ -2002,7 +2006,7 @@ private fun HunterScreen() {
             Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 Text(if (busy) "در حال اجرای بک‌تست..." else "اجرای بک‌تست تاریخی")
             }
-            Text("دریافت مستقیم کندل‌های تاریخی از LBank • محاسبات روی گوشی • ریسک هر معامله ۱۰ دلار • بدون سفارش واقعی",
+            Text("دریافت مستقیم کندل‌های تاریخی از LBank • محاسبات روی گوشی • ریسک فرضی هر معامله ۱۵ دلار • بدون سفارش واقعی",
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
         }
 
@@ -2025,7 +2029,7 @@ private fun HunterScreen() {
                         "spot" -> "BTC_USDT • روند ۴ ساعته و شکست ۱ ساعته • فقط خرید"
                         else -> "DOGE_USDT • جهش حجم و قیمت در ۵ و ۱۵ دقیقه • فقط خرید"
                     }, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                    Text("ریسک فرضی ۱۰ دلار در هر معامله • کارمزد و لغزش قیمت لحاظ می‌شود • ۳۰٪ پایانی خارج از نمونه",
+                    Text("ریسک فرضی ۱۵ دلار در هر معامله • کارمزد و لغزش قیمت لحاظ می‌شود • ۳۰٪ پایانی خارج از نمونه",
                         color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
                 }
             }
@@ -2139,7 +2143,8 @@ private fun HunterScreen() {
                         7 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
                         8 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
                         10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
-                        15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."\n                        16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
+                        15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."
+                        16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
