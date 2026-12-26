@@ -8,6 +8,12 @@ from math import isfinite
 from typing import Any
 
 
+def closed_candles(rows: list[list[float]], interval_ms: int, now_ms: int | None = None) -> list[list[float]]:
+    """Drop the currently-forming candle so volume and indicators compare closed bars only."""
+    now = now_ms if now_ms is not None else __import__("time").time_ns() // 1_000_000
+    return [row[:] for row in rows if len(row) >= 6 and int(row[0]) + interval_ms <= now]
+
+
 def _clean(rows: list[list[float]], minimum: int = 60) -> list[list[float]]:
     data = []
     for row in sorted(rows, key=lambda x: int(x[0])):
