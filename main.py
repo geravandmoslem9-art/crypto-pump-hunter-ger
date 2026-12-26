@@ -2023,6 +2023,10 @@ async def translation_mirror_diagnostics():
     mirrors = [
         "https://translate.fedilab.app/translate",
         "https://translate.cutie.dating/translate",
+        "https://translate.argosopentech.com/translate",
+        "https://trans.zillyhuhn.com/translate",
+        "https://translate.mentality.rip/translate",
+        "https://translate.api.skitzen.com/translate",
     ]
     timeout = aiohttp.ClientTimeout(total=15, connect=5)
     async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
