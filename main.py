@@ -1020,7 +1020,12 @@ class MarketRegimeBacktestRequest(BaseModel):
     target_r_multiple: float = 2.0
     fee_rate: float = 0.0006
     slippage_rate: float = 0.0005
-    correlation_threshold: float = 0.55
+    correlation_threshold: float = 0.65
+    relative_volume_threshold: float = 2.0
+    leader_momentum_threshold: float = 0.003
+    asset_momentum_threshold: float = 0.002
+    breakout_window: int = 16
+    candle_close_location_threshold: float = 0.70
     leverage_cap: float | None = None
 
 
@@ -1122,6 +1127,16 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         raise HTTPException(400, "fee_rate and slippage_rate must be between 0 and 0.01")
     if not 0.2 <= request.correlation_threshold <= 0.95:
         raise HTTPException(400, "correlation_threshold must be between 0.2 and 0.95")
+    if not 0.5 <= request.relative_volume_threshold <= 10:
+        raise HTTPException(400, "relative_volume_threshold must be between 0.5 and 10")
+    if not 0.0001 <= request.leader_momentum_threshold <= 0.1:
+        raise HTTPException(400, "leader_momentum_threshold must be between 0.0001 and 0.1")
+    if not 0.0001 <= request.asset_momentum_threshold <= 0.1:
+        raise HTTPException(400, "asset_momentum_threshold must be between 0.0001 and 0.1")
+    if not 8 <= request.breakout_window <= 48:
+        raise HTTPException(400, "breakout_window must be between 8 and 48")
+    if not 0.5 <= request.candle_close_location_threshold <= 0.95:
+        raise HTTPException(400, "candle_close_location_threshold must be between 0.5 and 0.95")
     if request.leverage_cap is not None and not 1 <= request.leverage_cap <= 100:
         raise HTTPException(400, "leverage_cap must be between 1 and 100")
     try:
@@ -1212,21 +1227,31 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 if corr is None or corr < request.correlation_threshold:
                     i+=1; continue
                 prev_ts=times[i-1]
-                prior=[candle_by_ts[t] for t in times[max(0,i-12):i] if t in candle_by_ts]
+                prior=[candle_by_ts[t] for t in times[max(0,i-request.breakout_window):i] if t in candle_by_ts]
                 cur=candle_by_ts.get(ts)
                 nxt=candle_by_ts.get(times[i+1]) if i+1<len(times) else None
-                if cur is None or nxt is None or len(prior)<12:
+                if cur is None or nxt is None or len(prior)<request.breakout_window:
                     i+=1; continue
                 basket_mom=sum(basket.get(t,0) for t in times[max(0,i-4):i+1])
                 coin_mom=sum(returns.get(t,0) for t in times[max(0,i-3):i+1])
                 avg_vol=sum(float(c[5]) for c in prior[-20:])/min(20,len(prior))
                 vol_ratio=float(cur[5])/avg_vol if avg_vol>0 else 0
-                prior_high=max(float(c[2]) for c in prior[-12:])
-                prior_low=min(float(c[3]) for c in prior[-12:])
+                prior_high=max(float(c[2]) for c in prior[-request.breakout_window:])
+                prior_low=min(float(c[3]) for c in prior[-request.breakout_window:])
+                candle_range=max(1e-12,float(cur[2])-float(cur[3]))
+                close_location=(float(cur[4])-float(cur[3]))/candle_range
                 direction=None
-                if basket_mom>0.002 and coin_mom>0.001 and float(cur[4])>prior_high and vol_ratio>=1.5:
+                if (basket_mom>request.leader_momentum_threshold
+                    and coin_mom>request.asset_momentum_threshold
+                    and float(cur[4])>prior_high
+                    and vol_ratio>=request.relative_volume_threshold
+                    and close_location>=request.candle_close_location_threshold):
                     direction="LONG"
-                elif basket_mom< -0.002 and coin_mom< -0.001 and float(cur[4])<prior_low and vol_ratio>=1.5:
+                elif (basket_mom< -request.leader_momentum_threshold
+                    and coin_mom< -request.asset_momentum_threshold
+                    and float(cur[4])<prior_low
+                    and vol_ratio>=request.relative_volume_threshold
+                    and close_location<=(1-request.candle_close_location_threshold)):
                     direction="SHORT"
                 if not direction:
                     i+=1; continue
@@ -1261,6 +1286,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 trade={"symbol":asset["symbol"],"direction":direction,"entry_time_ms":int(nxt[0]),
                        "exit_time_ms":int(candles[exit_index][0]), "exit_reason":exit_reason,
                        "correlation":round(corr,4),"volume_ratio":round(vol_ratio,2),
+                       "leader_momentum":round(basket_mom,6),"asset_momentum":round(coin_mom,6),
+                       "breakout_window":request.breakout_window,"close_location":round(close_location,3),
                        "margin_usdt":margin,"notional_usdt":round(notional,4),"leverage":leverage,
                        "max_leverage_tier":leverage_info,"exchange_max_leverage":exchange_max_leverage,
                        "gross_pnl_usdt":gross,"costs_usdt":costs,"net_pnl_usdt":gross-costs}
@@ -1319,7 +1346,12 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
             "assets_with_data":len(asset_reports),"assets_skipped":skipped,
             "timeframe":"15m","correlation_window_returns":96,"correlation_threshold":request.correlation_threshold,
-            "entry_rules":"positive leader basket momentum + candidate momentum + 12-bar breakout + relative volume >=1.5 + positive correlation; next candle open",
+            "filters":{"relative_volume_threshold":request.relative_volume_threshold,
+                "leader_momentum_threshold":request.leader_momentum_threshold,
+                "asset_momentum_threshold":request.asset_momentum_threshold,
+                "breakout_window":request.breakout_window,
+                "candle_close_location_threshold":request.candle_close_location_threshold},
+            "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; next candle open",
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
