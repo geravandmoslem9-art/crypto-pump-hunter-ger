@@ -640,35 +640,96 @@ def _regime_impulse(one_minute, five_minute, symbol):
 
 
 class MarketRegimeRequest(BaseModel):
-    scan_limit: int = 12
+    scan_limit: int = 20
     risk_usdt: float = 2.5
+
+
+def _pearson_corr(pairs):
+    if len(pairs) < 12:
+        return None
+    xs = [float(p[0]) for p in pairs]
+    ys = [float(p[1]) for p in pairs]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    vx = sum((x - mx) ** 2 for x in xs)
+    vy = sum((y - my) ** 2 for y in ys)
+    if vx <= 0 or vy <= 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (vx * vy) ** 0.5
+
+
+def _returns_by_time(candles):
+    result = {}
+    for previous, current in zip(candles, candles[1:]):
+        p0, p1 = float(previous[4]), float(current[4])
+        if p0 > 0 and p1 > 0:
+            result[int(current[0])] = (p1 / p0) - 1.0
+    return result
+
+
+def _leader_basket_returns(leader_candles):
+    maps = [_returns_by_time(rows) for rows in leader_candles]
+    shared = set(maps[0]).intersection(maps[1], maps[2])
+    return {ts: sum(m[ts] for m in maps) / 3.0 for ts in shared}
+
+
+def _correlation_to_leaders(candidate_candles, leader_baskets):
+    result = {}
+    weights = {"15m": 0.25, "1h": 0.45, "4h": 0.30}
+    weighted, weight_total = 0.0, 0.0
+    for timeframe, weight in weights.items():
+        candidate_returns = _returns_by_time(candidate_candles[timeframe])
+        basket_returns = leader_baskets[timeframe]
+        shared = sorted(set(candidate_returns).intersection(basket_returns))
+        corr = _pearson_corr([(candidate_returns[t], basket_returns[t]) for t in shared])
+        result[timeframe] = {
+            "correlation": round(corr, 4) if corr is not None else None,
+            "samples": len(shared),
+        }
+        if corr is not None:
+            weighted += corr * weight
+            weight_total += weight
+    composite = weighted / weight_total if weight_total else None
+    result["composite"] = round(composite, 4) if composite is not None else None
+    return result
 
 
 @app.post("/api/models/market-regime")
 async def analyze_market_regime(request: MarketRegimeRequest):
-    """Leader-led market regime and early impulse scanner; analysis only, no orders."""
-    if request.scan_limit < 5 or request.scan_limit > 20:
-        raise HTTPException(400, "scan_limit must be between 5 and 20")
+    """CMC top-100, LBank futures intersection, leader-basket correlation and early impulse; analysis only."""
+    if request.scan_limit < 5 or request.scan_limit > 30:
+        raise HTTPException(400, "scan_limit must be between 5 and 30")
     if request.risk_usdt <= 0 or request.risk_usdt > 15:
         raise HTTPException(400, "risk_usdt must be greater than 0 and no more than 15 USDT")
     leaders = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-    timeout = aiohttp.ClientTimeout(total=100)
+    timeout = aiohttp.ClientTimeout(total=150)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             now_ms = int(time.time() * 1000)
-            semaphore = asyncio.Semaphore(4)
+            semaphore = asyncio.Semaphore(8)
 
-            async def read_pair(symbol):
+            async def fetch_candles(symbol, timeframe, limit):
                 async with semaphore:
-                    one, five = await asyncio.gather(
-                        fetch_lbank_ohlcv(session, symbol, "linear", "1m", limit=120),
-                        fetch_lbank_ohlcv(session, symbol, "linear", "5m", limit=120),
-                    )
-                one = closed_candles(one, 60_000, now_ms)
-                five = closed_candles(five, 300_000, now_ms)
-                return _regime_impulse(one, five, symbol)
+                    rows = await fetch_lbank_ohlcv(session, symbol, "linear", timeframe, limit=limit)
+                interval = {"1m": 60_000, "5m": 300_000, "15m": 900_000,
+                            "1h": 3_600_000, "4h": 14_400_000}[timeframe]
+                return closed_candles(rows, interval, now_ms)
 
-            leader_results = await asyncio.gather(*(read_pair(symbol) for symbol in leaders))
+            leader_data = {}
+            async def read_leader(symbol):
+                frames = await asyncio.gather(
+                    fetch_candles(symbol, "1m", 120), fetch_candles(symbol, "5m", 120),
+                    fetch_candles(symbol, "15m", 150), fetch_candles(symbol, "1h", 100),
+                    fetch_candles(symbol, "4h", 60),
+                )
+                leader_data[symbol] = {"1m": frames[0], "5m": frames[1], "15m": frames[2],
+                                       "1h": frames[3], "4h": frames[4]}
+                return _regime_impulse(frames[0], frames[1], symbol)
+
+            leader_results = await asyncio.gather(*(read_leader(symbol) for symbol in leaders))
+            leader_baskets = {
+                tf: _leader_basket_returns([leader_data[s][tf] for s in leaders])
+                for tf in ("15m", "1h", "4h")
+            }
             long_leaders = sum(item["direction"] == "LONG" and item["score"] >= 3 for item in leader_results)
             short_leaders = sum(item["direction"] == "SHORT" and item["score"] >= 3 for item in leader_results)
             if long_leaders >= 2 and long_leaders > short_leaders:
@@ -678,23 +739,69 @@ async def analyze_market_regime(request: MarketRegimeRequest):
             else:
                 leader_regime = "NEUTRAL"
 
-            tickers = await fetch_market_tickers(session, "linear")
-            excluded = set(leaders)
-            candidates = [row for row in tickers if row["symbol"].upper().replace("_", "") not in excluded]
-            candidates = candidates[:request.scan_limit]
+            cmc_url = "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing"
+            cmc_params = {"start": "1", "limit": "100", "sortBy": "market_cap",
+                          "sortType": "desc", "convert": "USD", "cryptoType": "all",
+                          "tagType": "all", "audited": "false"}
+            async with session.get(cmc_url, params=cmc_params,
+                                   headers={"user-agent": "Mozilla/5.0", "accept": "application/json"}) as response:
+                cmc_raw = await response.text()
+                if response.status != 200:
+                    raise RuntimeError(f"CoinMarketCap listing HTTP {response.status}: {cmc_raw[:180]}")
+            cmc_body = json.loads(cmc_raw)
+            cmc_rows = ((cmc_body.get("data") or {}).get("cryptoCurrencyList") or [])
+            if not cmc_rows:
+                raise RuntimeError("CoinMarketCap top-100 response was empty or changed format")
+
+            lbank_rows = await fetch_market_tickers(session, "linear")
+            lbank_by_symbol = {row["symbol"].upper().replace("_", ""): row for row in lbank_rows}
+            cmc_intersection = []
+            seen_symbols = set()
+            for item in cmc_rows:
+                base = str(item.get("symbol") or "").upper()
+                symbol = base + "USDT"
+                if not base or symbol in seen_symbols or symbol not in lbank_by_symbol or symbol in leaders:
+                    continue
+                seen_symbols.add(symbol)
+                ticker = lbank_by_symbol[symbol]
+                cmc_intersection.append({
+                    "symbol": symbol, "cmc_rank": int(item.get("cmcRank") or len(cmc_intersection) + 1),
+                    "cmc_name": item.get("name") or base,
+                    "turnover24_usdt": round(float(ticker.get("turnover24") or 0), 2),
+                })
+            cmc_intersection.sort(key=lambda row: row["turnover24_usdt"], reverse=True)
+            candidate_pool = cmc_intersection[:request.scan_limit]
 
             async def scan_candidate(row):
-                symbol = row["symbol"].upper().replace("_", "")
+                symbol = row["symbol"]
                 try:
-                    result = await read_pair(symbol)
-                    result["turnover24_usdt"] = round(float(row.get("turnover24") or 0), 2)
-                    return result
+                    frames = await asyncio.gather(
+                        fetch_candles(symbol, "1m", 120), fetch_candles(symbol, "5m", 120),
+                        fetch_candles(symbol, "15m", 150), fetch_candles(symbol, "1h", 100),
+                        fetch_candles(symbol, "4h", 60),
+                    )
+                    impulse = _regime_impulse(frames[0], frames[1], symbol)
+                    correlations = _correlation_to_leaders(
+                        {"15m": frames[2], "1h": frames[3], "4h": frames[4]}, leader_baskets
+                    )
+                    composite = correlations.get("composite")
+                    impulse.update({
+                        "cmc_rank": row["cmc_rank"], "cmc_name": row["cmc_name"],
+                        "turnover24_usdt": row["turnover24_usdt"],
+                        "correlation_to_btc_eth_sol": correlations,
+                        "correlation_qualified": composite is not None and composite >= 0.55
+                            and (correlations["1h"]["correlation"] or 0) > 0
+                            and (correlations["4h"]["correlation"] or 0) > 0,
+                    })
+                    return impulse
                 except Exception as err:
-                    return {"symbol": symbol, "direction": "WAIT", "score": 0,
+                    return {"symbol": symbol, "cmc_rank": row["cmc_rank"],
+                            "direction": "WAIT", "score": 0,
                             "reason": f"داده ناموجود: {type(err).__name__}"}
 
-            scanned = await asyncio.gather(*(scan_candidate(row) for row in candidates))
-            valid = [item for item in scanned if item.get("direction") in ("LONG", "SHORT")]
+            scanned = await asyncio.gather(*(scan_candidate(row) for row in candidate_pool))
+            correlated = [item for item in scanned if item.get("correlation_qualified")]
+            valid = [item for item in correlated if item.get("direction") in ("LONG", "SHORT")]
             bullish_breadth = sum(item["direction"] == "LONG" for item in valid)
             bearish_breadth = sum(item["direction"] == "SHORT" for item in valid)
             breadth_total = max(1, len(valid))
@@ -702,43 +809,50 @@ async def analyze_market_regime(request: MarketRegimeRequest):
             breadth_down_pct = round(bearish_breadth / breadth_total * 100, 1)
 
             if leader_regime == "BULLISH" and breadth_up_pct >= 55:
-                market_state = "RISK_ON"
-                chosen_direction = "LONG"
+                market_state, chosen_direction = "RISK_ON", "LONG"
             elif leader_regime == "BEARISH" and breadth_down_pct >= 55:
-                market_state = "RISK_OFF"
-                chosen_direction = "SHORT"
+                market_state, chosen_direction = "RISK_OFF", "SHORT"
             else:
-                market_state = "MIXED_OR_UNCONFIRMED"
-                chosen_direction = "WAIT"
+                market_state, chosen_direction = "MIXED_OR_UNCONFIRMED", "WAIT"
 
             opportunities = [
-                item for item in scanned
+                item for item in correlated
                 if item.get("direction") == chosen_direction and item.get("score", 0) >= 4
                 and item.get("volume_ratio", 0) >= 1.5
             ] if chosen_direction != "WAIT" else []
-            opportunities.sort(key=lambda item: (item.get("score", 0), item.get("volume_ratio", 0)), reverse=True)
+            opportunities.sort(key=lambda item: (
+                item.get("correlation_to_btc_eth_sol", {}).get("composite") or 0,
+                item.get("score", 0), item.get("volume_ratio", 0)
+            ), reverse=True)
+            scanned.sort(key=lambda item: (
+                item.get("correlation_to_btc_eth_sol", {}).get("composite") or -1
+            ), reverse=True)
             return {
-                "strategy": "leader_led_market_regime_early_impulse_v1",
+                "strategy": "cmc_top100_leader_correlation_early_impulse_v2",
                 "exchange": "LBank", "market_type": "USDT perpetual futures",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
+                "rank_source": "CoinMarketCap public top-100 market-cap listing",
+                "cmc_top100_count": len(cmc_rows),
+                "lbank_top100_intersection_count": len(cmc_intersection),
+                "candidate_count_scanned": len(scanned),
+                "correlation_threshold": 0.55,
+                "correlation_method": "Pearson correlation of synchronized returns vs equal-weight BTC/ETH/SOL basket; 15m 25%, 1h 45%, 4h 30%",
                 "leader_regime": leader_regime, "market_state": market_state,
-                "direction": chosen_direction,
-                "leaders": leader_results,
+                "direction": chosen_direction, "leaders": leader_results,
                 "market_breadth": {
-                    "scanned_markets": len(scanned), "valid_directional_signals": len(valid),
+                    "correlation_qualified_markets": len(correlated),
+                    "valid_directional_signals": len(valid),
                     "bullish_percent": breadth_up_pct, "bearish_percent": breadth_down_pct,
                 },
-                "opportunities": opportunities[:10],
-                "watchlist": scanned,
+                "opportunities": opportunities[:10], "watchlist": scanned,
                 "risk_usdt_reference": request.risk_usdt,
                 "execution": "analysis_only_no_orders_sent",
-                "warning": "این مدل آزمایشی است؛ تأیید هم‌زمان رهبران بازار احتمال خطا را حذف نمی‌کند. تا پایان بک‌تست و paper trading هیچ سفارش واقعی ارسال نمی‌شود.",
+                "warning": "مدل آزمایشی است؛ همبستگی گذشته تضمین‌کننده همبستگی یا سود آینده نیست. تا پایان بک‌تست و paper trading هیچ سفارش واقعی ارسال نمی‌شود.",
             }
     except HTTPException:
         raise
     except Exception as err:
-        raise HTTPException(502, f"LBank market-regime scan unavailable: {type(err).__name__}: {str(err)[:180]}")
-
+        raise HTTPException(502, f"Market-regime scan unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 class MarketModelRequest(BaseModel):
     symbol: str
