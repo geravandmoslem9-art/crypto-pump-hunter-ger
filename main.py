@@ -1766,7 +1766,7 @@ def _extract_jsonld_article_text(raw):
     """Read structured Article/NewsArticle articleBody blocks when publisher markup omits paragraphs."""
     candidates = []
     for match in re.finditer(
-        r'<script\\b[^>]*type=["\\']application/ld\\+json["\\'][^>]*>(.*?)</script\\s*>',
+        r'<script\b[^>]*type="application/ld\+json"[^>]*>(.*?)</script\s*>',
         raw[:1500000], flags=re.IGNORECASE | re.DOTALL,
     ):
         payload = match.group(1).strip()
