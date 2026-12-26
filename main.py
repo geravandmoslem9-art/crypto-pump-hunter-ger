@@ -1282,29 +1282,24 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 stop=entry*(1-stop_pct if direction=="LONG" else 1+stop_pct)
                 entry_index=candles.index(nxt)
                 entry_time_ms=int(nxt[0])
-                # Wait for two complete, consecutive 1h candles that close in the trade direction.
+                # Exit after the first fully post-entry 1h candle closes in the trade direction.
                 first_full_hour=((entry_time_ms+3599999)//3600000)*3600000
                 eligible_hours=[h for h in hourly_rows if int(h[0])>=first_full_hour]
                 hourly_exit_time=None
                 hourly_exit_price=None
-                previous_hour=None
                 for hour in eligible_hours:
-                    hour_ts=int(hour[0])
                     aligned=(float(hour[4])>float(hour[1])) if direction=="LONG" else (float(hour[4])<float(hour[1]))
-                    if previous_hour is not None and hour_ts-int(previous_hour[0])==3600000:
-                        prev_aligned=(float(previous_hour[4])>float(previous_hour[1])) if direction=="LONG" else (float(previous_hour[4])<float(previous_hour[1]))
-                        if prev_aligned and aligned:
-                            hourly_exit_time=hour_ts+3600000
-                            hourly_exit_price=float(hour[4])
-                            break
-                    previous_hour=hour
+                    if aligned:
+                        hourly_exit_time=int(hour[0])+3600000
+                        hourly_exit_price=float(hour[4])
+                        break
                 # Retain the former 12x15m maximum-hold as a safety fallback if no 1h pair forms.
                 fallback_index=min(len(candles)-1,entry_index+12)
                 fallback_time=int(candles[fallback_index][0])+900000
                 planned_exit_time=min(hourly_exit_time,fallback_time) if hourly_exit_time is not None else fallback_time
                 use_hourly_exit=hourly_exit_time is not None and hourly_exit_time<=fallback_time
                 exit_price=float(hourly_exit_price if use_hourly_exit else candles[fallback_index][4])
-                exit_reason="two_hourly_candles" if use_hourly_exit else "max_hold_time"
+                exit_reason="one_hourly_candle" if use_hourly_exit else "max_hold_time"
                 exit_time_ms=planned_exit_time
                 exit_index=fallback_index
                 # Check 15m candles up to the planned exit; the stop takes precedence if touched first.
@@ -1382,7 +1377,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             asset_reports.append({"symbol":symbol,"trades":len(symbol_trades),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in symbol_trades),4)})
         return {
-            "strategy":"cmc_top100_leader_correlation_15m_with_two_closed_1h_candle_exit_v3",
+            "strategy":"cmc_top100_leader_correlation_15m_with_one_closed_1h_candle_exit_v4",
             "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
             "requested_days":request.days,"candles_requested_per_asset":limit,
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
@@ -1394,7 +1389,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "breakout_window":request.breakout_window,
                 "candle_close_location_threshold":request.candle_close_location_threshold},
             "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; enter at next 15m candle open without 1h pre-entry confirmation",
-            "exit_rules":"gross stop-loss of $20 per trade excluding fees/slippage; otherwise exit at the close of the second of two consecutive fully closed 1h candles in trade direction; 12x15m max-hold fallback remains active",
+            "exit_rules":"gross stop-loss of $20 per trade excluding fees/slippage; otherwise exit at the close of the first fully closed 1h candle after entry that closes in trade direction; 12x15m max-hold fallback remains active",
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
@@ -1403,7 +1398,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "peak_open_margin_usdt":round(peak_open_margin,4),"portfolio_skipped_trades":len(skipped_portfolio),
                 "ending_equity_usdt":round(request.wallet_balance_usdt + sum(t["net_pnl_usdt"] for t in all_trades),4),
                 "stop_loss_gross_usdt_per_trade_excluding_costs":request.stop_loss_usdt,
-                "take_profit_rule":"two_consecutive_closed_1h_candles_in_trade_direction",
+                "take_profit_rule":"one_fully_closed_1h_candle_in_trade_direction",
                 "max_hold_fallback_15m_bars":12,"leverage_cap":request.leverage_cap,"margin_mode":"CROSS_SIMULATION"},
             "leverage_source":"LBank V3 public market/risk-limit maxLeverage and maintenanceMargin tiers",
             "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
