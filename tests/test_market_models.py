@@ -1,5 +1,5 @@
 import unittest
-from market_models import analyze_futures, analyze_spot, analyze_meme_surge
+from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour
 
 
 def candles(count, interval, drift=0.01, volume=1000.0):
@@ -36,6 +36,14 @@ class IndependentMarketModelTests(unittest.TestCase):
         self.assertIn("risk_flags",result)
         self.assertIn("warning",result)
         self.assertEqual(result["execution"],"analysis_only_no_orders_sent")
+
+    def test_four_hour_aggregation_uses_only_complete_bars(self):
+        hourly = candles(300, 3600000)
+        aggregated = aggregate_four_hour(hourly)
+        self.assertGreaterEqual(len(aggregated), 60)
+        self.assertTrue(all(int(row[0]) % 14400000 == 0 for row in aggregated))
+        self.assertTrue(all(int(aggregated[i][0])-int(aggregated[i-1][0]) == 14400000
+                            for i in range(1, len(aggregated))))
 
     def test_insufficient_data_is_rejected(self):
         with self.assertRaises(ValueError):
