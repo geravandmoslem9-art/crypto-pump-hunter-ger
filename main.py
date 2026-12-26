@@ -2015,6 +2015,43 @@ async def translation_diagnostics():
     return {"ok": any(x.get("persian_chars", 0) >= 3 for x in results),
             "providers": results, "generated_at": datetime.now(timezone.utc).isoformat()}
 
+
+@app.get("/api/translation/mirror-diagnostics")
+async def translation_mirror_diagnostics():
+    """Probe public LibreTranslate mirrors from the app runtime without exposing credentials."""
+    sample = "Bitcoin rose sharply after the market received positive news."
+    mirrors = [
+        "https://translate.fedilab.app/translate",
+        "https://translate.cutie.dating/translate",
+    ]
+    timeout = aiohttp.ClientTimeout(total=15, connect=5)
+    async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
+        async def probe(url):
+            started = time.monotonic()
+            try:
+                async with session.post(
+                    url,
+                    json={"q": sample, "source": "en", "target": "fa", "format": "text"},
+                    headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+                ) as response:
+                    raw = await response.text()
+                    translated = ""
+                    try:
+                        payload = json.loads(raw)
+                        translated = str(payload.get("translatedText") or payload.get("translation") or "")
+                    except Exception:
+                        pass
+                    return {"url": url, "http_status": response.status,
+                            "persian_chars": len(re.findall(r"[\\u0600-\\u06FF]", translated)),
+                            "translation_sample": translated[:180], "body_sample": raw[:160],
+                            "elapsed_ms": round((time.monotonic()-started)*1000)}
+            except Exception as err:
+                return {"url": url, "error_type": type(err).__name__,
+                        "error": str(err)[:200], "elapsed_ms": round((time.monotonic()-started)*1000)}
+        results = await asyncio.gather(*(probe(url) for url in mirrors))
+    return {"ok": any(x.get("persian_chars", 0) >= 3 for x in results),
+            "providers": results, "generated_at": datetime.now(timezone.utc).isoformat()}
+
 def _parse_news_time(value):
     if not value:
         return None
