@@ -158,7 +158,7 @@ def atr(candles, period=14):
 
 
 
-async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
+async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100, request_timeout_seconds=25, max_attempts=3):
     """Fetch recent LBank V3 candles in ascending pages using the documented startTime cursor."""
     symbol = symbol.lower() if category == "spot" else symbol.upper()
     requested = max(1, min(int(limit), 5000))
@@ -185,14 +185,14 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
         headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
         raw = ""
         last_fetch_error = None
-        for attempt in range(3):
+        for attempt in range(max(1, int(max_attempts))):
             try:
                 async with session.post(
                     url, json=payload, headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=25, connect=8, sock_read=18),
+                    timeout=aiohttp.ClientTimeout(total=float(request_timeout_seconds), connect=min(5, float(request_timeout_seconds)), sock_read=min(8, float(request_timeout_seconds))),
                 ) as response:
                     raw = await response.text()
-                    if response.status in (429, 500, 502, 503, 504) and attempt < 2:
+                    if response.status in (429, 500, 502, 503, 504) and attempt < max(1, int(max_attempts)) - 1:
                         await asyncio.sleep(0.4 * (attempt + 1))
                         continue
                     if response.status != 200:
@@ -202,9 +202,9 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
             except (aiohttp.ClientPayloadError, aiohttp.ServerDisconnectedError,
                     aiohttp.ClientOSError, asyncio.TimeoutError) as err:
                 last_fetch_error = err
-                if attempt >= 2:
+                if attempt >= max(1, int(max_attempts)) - 1:
                     raise RuntimeError(
-                        f"LBank candle page failed after 3 attempts for {symbol} {timeframe}: "
+                        f"LBank candle page failed after {max_attempts} attempts for {symbol} {timeframe}: "
                         f"{type(err).__name__}: {str(err)[:180]}"
                     ) from err
                 await asyncio.sleep(0.35 * (attempt + 1))
@@ -1164,10 +1164,16 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             semaphore = asyncio.Semaphore(5)
             async def get15(symbol):
                 async with semaphore:
-                    rows = await fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=limit)
-                return closed_candles(rows, 900000, now_ms)
+                    rows = await fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=limit,
+                                                    request_timeout_seconds=12, max_attempts=2)
+                result = closed_candles(rows, 900000, now_ms)
+                _set_regime_progress(job_id, f"کندل دریافت شد: {symbol} ({len(result)}/{limit})", 4, 5)
+                return result
             leader_rows = await asyncio.gather(*(get15(s) for s in leaders))
             candidate_rows = await asyncio.gather(*(get15(x["symbol"]) for x in selected), return_exceptions=True)
+            candle_errors = [{"symbol":selected[i]["symbol"],"reason":str(row)[:200]}
+                             for i,row in enumerate(candidate_rows) if isinstance(row, Exception)]
+            skipped.extend(candle_errors)
             _set_regime_progress(job_id, "تحلیل همبستگی و شبیه‌سازی معاملات", 5, 5)
         _set_regime_progress(job_id, "محاسبه نتایج و کنترل ریسک سبد", 5, 5)
         leader_maps = [_returns_by_time(x) for x in leader_rows]
