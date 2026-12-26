@@ -1858,7 +1858,8 @@ async def _translate_news_text_fa(value, session):
                     async with session.get(
                         "https://api.mymemory.translated.net/get",
                         params={"q": piece, "langpair": "en|fa"},
-                        timeout=aiohttp.ClientTimeout(total=10, connect=4),
+                        timeout=aiohttp.ClientTimeout(total=18, connect=6),
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Crypto-Hunter/1.0)", "Accept": "application/json"},
                     ) as response:
                         if response.status != 200:
                             return ""
@@ -1882,7 +1883,9 @@ async def _translate_news_text_fa(value, session):
         try:
             async with NEWS_TRANSLATION_SEMAPHORE:
                 async with session.get(
-                    url, params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": chunk}
+                    url, params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": chunk},
+                    headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Crypto-Hunter/1.0)", "Accept": "application/json"},
+                    timeout=aiohttp.ClientTimeout(total=18, connect=6),
                 ) as response:
                     response.raise_for_status()
                     payload = await response.json(content_type=None)
@@ -1912,7 +1915,7 @@ async def _translate_news_text_fa(value, session):
 async def _translate_news_items(items):
     if not items:
         return items
-    timeout = aiohttp.ClientTimeout(total=12, connect=5)
+    timeout = aiohttp.ClientTimeout(total=35, connect=8)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async def translate_item(item):
             original_title = item.get("title", "")
