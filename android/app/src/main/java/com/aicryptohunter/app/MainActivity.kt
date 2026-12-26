@@ -1147,6 +1147,60 @@ private fun paperPortfolioLines(context: Context): List<String> {
 }
 
 
+private fun runMarketModelAnalysisLines(baseUrl: String, rawSymbol: String, model: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val raw = rawSymbol.trim().uppercase(Locale.US)
+    require(raw.isNotBlank()) { "نماد ارز را وارد کن." }
+    val symbol = when (model) {
+        "futures" -> raw.replace(Regex("[^A-Z0-9]"), "").let { if (it.endsWith("USDT")) it else it + "USDT" }
+        "spot", "meme" -> raw.replace("/", "_").replace(Regex("[^A-Z0-9_]"), "")
+            .let { if (it.contains("_")) it else it.removeSuffix("USDT").trimEnd('_') + "_USDT" }
+        else -> throw IllegalArgumentException("مدل انتخاب‌شده معتبر نیست.")
+    }
+    val root = JSONObject(http("POST", "$clean/api/models/analyze",
+        JSONObject().put("model", model).put("symbol", symbol)))
+    val signal = root.optString("signal", "UNKNOWN")
+    val signalFa = when (signal) {
+        "LONG" -> "لانگ احتمالی"
+        "SHORT" -> "شورت احتمالی"
+        "BUY_CANDIDATE" -> "نامزد خرید اسپات"
+        "SURGE_WATCH" -> "هشدار جهش میم‌کوین"
+        "WATCHLIST_ONLY" -> "فقط فهرست مراقبت"
+        "NO_SETUP" -> "بدون آرایش مناسب"
+        "WAIT" -> "فعلاً صبر"
+        else -> signal
+    }
+    val result = mutableListOf<String>()
+    result += "تحلیل زنده موتور هوشمند • LBank • $symbol"
+    result += "مدل: ${root.optString("model", model)} • سیگنال: $signalFa"
+    result += "امتیاز: ${root.optInt("score")}/${root.optInt("max_score")} • زمان: ${root.optString("generated_at")}"
+    val levels = root.optJSONObject("levels")
+    if (levels != null) {
+        result += "مرجع ورود: ${fmt(number(levels, "entry_reference"))} • حد ضرر: ${fmt(number(levels, "stop_loss"))}"
+        result += "هدف اول: ${fmt(number(levels, "take_profit_1"))} • هدف دوم: ${fmt(number(levels, "take_profit_2"))}"
+    } else result += "سطوح ورود/حدضرر/هدف ارائه نشد؛ این مدل در وضعیت فعلی ورود پیشنهاد نمی‌کند."
+    val factors = root.optJSONObject("factors")
+    if (factors != null) {
+        result += "شاخص‌های بررسی‌شده:"
+        val keys = factors.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            result += "• $key: ${factors.opt(key)}"
+        }
+    }
+    val flags = root.optJSONArray("risk_flags")
+    if (flags != null && flags.length() > 0) {
+        result += "هشدارهای ریسک:"
+        for (i in 0 until flags.length()) result += "⚠️ ${flags.optString(i)}"
+    }
+    root.optString("risk_note").takeIf { it.isNotBlank() }?.let { result += "ریسک: $it" }
+    root.optString("warning").takeIf { it.isNotBlank() }?.let { result += "هشدار: $it" }
+    root.optString("contract_security").takeIf { it.isNotBlank() }?.let { result += "امنیت قرارداد: $it" }
+    result += "وضعیت اجرا: فقط تحلیل؛ هیچ سفارش واقعی ارسال نشده است."
+    return result
+}
+
 private fun runMarketModelBacktestLines(baseUrl: String, rawSymbol: String, model: String): List<String> {
     val clean = baseUrl.trim().trimEnd('/')
     require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
@@ -1161,7 +1215,7 @@ private fun runMarketModelBacktestLines(baseUrl: String, rawSymbol: String, mode
     val limit = if (model == "futures") 1000 else if (model == "spot") 1000 else 500
     val root = JSONObject(http("POST", "$clean/api/backtest/market-model",
         JSONObject().put("model", model).put("symbol", symbol).put("limit", limit)
-            .put("risk_usdt", 10.0).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
+            .put("risk_usdt", 15.0).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
             .put("detail_limit", 50)))
     check(root.optBoolean("ok", false)) { "پاسخ بک‌تست معتبر نیست." }
     fun metrics(key: String): JSONObject = root.optJSONObject(key) ?: JSONObject()
@@ -1975,9 +2029,31 @@ private fun HunterScreen() {
                         color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
                 }
             }
+            Button(onClick = {
+                if (!busy) scope.launch {
+                    busy = true
+                    lines = emptyList()
+                    status = "در حال اجرای تحلیل زنده با موتور انتخاب‌شده..."
+                    try {
+                        lines = withContext(Dispatchers.IO) {
+                            runMarketModelAnalysisLines(backendUrl, backtestSymbol, marketModel)
+                        }
+                        cachedLines[tab] = lines
+                        lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
+                        status = "تحلیل زنده تکمیل شد • ${lines.size} مورد"
+                    } catch (e: Exception) {
+                        status = "تحلیل زنده ناموفق بود: ${describeNetworkError(e)}"
+                        lines = listOf(status)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text(if (busy) "در حال تحلیل..." else "تحلیل زنده با موتور انتخاب‌شده")
+            }
             Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                Text(if (busy) "در حال دریافت داده و اجرای بک‌تست..." else "اجرای بک‌تست واقعی")
+                Text(if (busy) "در حال دریافت داده و اجرای بک‌تست..." else "اجرای بک‌تست تاریخی")
             }
             Text("نتیجه از سرور Railway و داده تاریخی LBank دریافت می‌شود. هیچ سفارش واقعی ارسال نمی‌شود.",
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall,
