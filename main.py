@@ -1033,7 +1033,8 @@ def _regime_stats(trades, initial_equity=1000.0):
     gross_profit = sum(t["net_pnl_usdt"] for t in wins)
     gross_loss = abs(sum(t["net_pnl_usdt"] for t in losses))
     equity, peak, max_dd = float(initial_equity), float(initial_equity), 0.0
-    for trade in trades:
+    # Drawdown follows realized exits, not entry order, because positions can overlap.
+    for trade in sorted(trades, key=lambda t: t.get("exit_time_ms", t.get("entry_time_ms", 0))):
         equity += trade["net_pnl_usdt"]
         peak = max(peak, equity)
         if peak > 0:
@@ -1266,25 +1267,39 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
         all_trades.sort(key=lambda x:x["entry_time_ms"])
-        # Enforce the portfolio-wide cross-margin budget: open margin may never exceed 20% of wallet.
+        # Recalculate the 20% cross-margin budget from current realized equity at each entry.
+        # This prevents the simulator from continuing to allocate $200 after the wallet has drawn down.
         max_open_positions = int((request.wallet_balance_usdt * request.max_margin_fraction) // request.margin_per_trade_usdt)
         accepted_trades, active = [], []
+        equity = float(request.wallet_balance_usdt)
+        peak_open_positions = 0
+        peak_open_margin = 0.0
+        skipped_portfolio = []
         for trade in all_trades:
+            closing = [x for x in active if x["exit_time_ms"] <= trade["entry_time_ms"]]
+            for closed_trade in sorted(closing, key=lambda x:x["exit_time_ms"]):
+                equity += float(closed_trade["net_pnl_usdt"])
             active = [x for x in active if x["exit_time_ms"] > trade["entry_time_ms"]]
-            if len(active) >= max_open_positions:
+            if equity <= 0:
+                skipped_portfolio.append({"symbol":trade["symbol"],"reason":"wallet_equity_depleted"})
                 continue
-            # Cross-account stress check: after every open position reaches its configured stop,
-            # equity must remain above aggregate maintenance margin for the open portfolio.
+            dynamic_max_positions = int((equity * request.max_margin_fraction) // request.margin_per_trade_usdt)
+            if dynamic_max_positions <= 0 or len(active) >= dynamic_max_positions:
+                skipped_portfolio.append({"symbol":trade["symbol"],"reason":"dynamic_20_percent_margin_cap"})
+                continue
             projected = active + [trade]
-            projected_stop_equity = request.wallet_balance_usdt - len(projected) * request.stop_loss_usdt
+            projected_stop_equity = equity - len(projected) * request.stop_loss_usdt
             projected_maintenance = sum(
                 x["notional_usdt"] * float(x["max_leverage_tier"]["maintenance_margin_rate"])
                 for x in projected
             )
             if projected_stop_equity <= projected_maintenance:
+                skipped_portfolio.append({"symbol":trade["symbol"],"reason":"cross_margin_maintenance_stress"})
                 continue
             accepted_trades.append(trade)
             active.append(trade)
+            peak_open_positions = max(peak_open_positions, len(active))
+            peak_open_margin = max(peak_open_margin, sum(float(x["margin_usdt"]) for x in active))
         all_trades = accepted_trades
         all_trades.sort(key=lambda x:x["entry_time_ms"])
         oos_trades = [t for t in all_trades if t["entry_time_ms"] >= split_time]
@@ -1305,7 +1320,10 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
                 "max_total_open_margin_usdt":round(request.wallet_balance_usdt*request.max_margin_fraction,4),
-                "max_open_positions":max_open_positions,"stop_loss_target_usdt_per_trade":request.stop_loss_usdt,
+                "max_open_positions":max_open_positions,"peak_concurrent_positions":peak_open_positions,
+                "peak_open_margin_usdt":round(peak_open_margin,4),"portfolio_skipped_trades":len(skipped_portfolio),
+                "ending_equity_usdt":round(request.wallet_balance_usdt + sum(t["net_pnl_usdt"] for t in all_trades),4),
+                "stop_loss_target_usdt_per_trade":request.stop_loss_usdt,
                 "target_r_multiple":request.target_r_multiple,"margin_mode":"CROSS_SIMULATION"},
             "leverage_source":"LBank V3 public market/risk-limit maxLeverage and maintenanceMargin tiers",
             "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
