@@ -1846,7 +1846,7 @@ async def _translate_news_text_fa(value, session):
     def translation_quality(original, translated):
         if not original:
             return True
-        persian_count = len(re.findall(r"[\\u0600-\\u06FF]", translated or ""))
+        persian_count = len(re.findall(r"[\u0600-\u06FF]", translated or ""))
         return bool(translated) and translated.strip() != original.strip() and persian_count >= max(3, int(len(original) * 0.12))
 
     async def translate_with_mymemory(value):
