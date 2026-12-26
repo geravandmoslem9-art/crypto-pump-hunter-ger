@@ -193,17 +193,17 @@ def run_scalp_backtest(
             body = abs(candle[4] - candle[1])
             lower_wick = min(candle[1], candle[4]) - candle[3]
             upper_wick = candle[2] - max(candle[1], candle[4])
-            bullish_sweep = bool(prior_lows) and candle[3] < sweep_low and candle[4] > sweep_low and candle[4] > candle[1] and lower_wick >= body * 0.5
-            bearish_sweep = bool(prior_highs) and candle[2] > sweep_high and candle[4] < sweep_high and candle[4] < candle[1] and upper_wick >= body * 0.5
+            bullish_sweep = bool(prior_lows) and candle[3] < sweep_low and candle[4] > sweep_low and candle[4] > candle[1] and lower_wick >= body * 0.75
+            bearish_sweep = bool(prior_highs) and candle[2] > sweep_high and candle[4] < sweep_high and candle[4] < candle[1] and upper_wick >= body * 0.75
             prior_trigger = one[i - 3:i]
             trigger_high = max(x[2] for x in prior_trigger) if len(prior_trigger) == 3 else float("inf")
             trigger_low = min(x[3] for x in prior_trigger) if len(prior_trigger) == 3 else float("-inf")
             long_votes = {
                 "15m_trend": 2 if trend_long else 0,
-                "adx_strength": 1 if adx15 >= 18 else 0,
-                "rsi_momentum": 1 if 52 <= rsi5 <= 72 else 0,
-                "macd_momentum": 1 if macd_now > macd_prev else 0,
-                "relative_volume": 1 if relative_volume >= 1.3 else 0,
+                "adx_strength": 1 if adx15 >= 20 else 0,
+                "rsi_momentum": 1 if 54 <= rsi5 <= 68 else 0,
+                "macd_momentum": 1 if macd_now > macd_prev and macd_now > 0 else 0,
+                "relative_volume": 1 if relative_volume >= 1.5 else 0,
                 "vwap_position": 1 if candle[4] > vwap5 else 0,
                 "liquidity_sweep": 2 if bullish_sweep else 0,
                 "price_confirmation": 1 if candle[4] > trigger_high else 0,
@@ -211,8 +211,8 @@ def run_scalp_backtest(
             short_votes = {
                 "15m_trend": 2 if trend_short else 0,
                 "adx_strength": 1 if adx15 >= 18 else 0,
-                "rsi_momentum": 1 if 28 <= rsi5 <= 48 else 0,
-                "macd_momentum": 1 if macd_now < macd_prev else 0,
+                "rsi_momentum": 1 if 32 <= rsi5 <= 46 else 0,
+                "macd_momentum": 1 if macd_now < macd_prev and macd_now < 0 else 0,
                 "relative_volume": 1 if relative_volume >= 1.3 else 0,
                 "vwap_position": 1 if candle[4] < vwap5 else 0,
                 "liquidity_sweep": 2 if bearish_sweep else 0,
@@ -226,10 +226,10 @@ def run_scalp_backtest(
                 "relative_volume_5m": round(relative_volume, 3),
                 "vwap_5m": round(vwap5, 8),
                 "liquidity_sweep": "bullish" if bullish_sweep else "bearish" if bearish_sweep else "none",
-                "minimum_score": 7,
+                "minimum_score": 8,
             }
-            long_pullback = x9_long_score >= 7 and x9_long_score >= x9_short_score + 2
-            short_pullback = x9_short_score >= 7 and x9_short_score >= x9_long_score + 2
+            long_pullback = x9_long_score >= 8 and x9_long_score >= x9_short_score + 2
+            short_pullback = x9_short_score >= 8 and x9_short_score >= x9_long_score + 2
         elif strategy_mode == "raschke_pullback":
             # Raschke-style trend pullback to EMA20, then reclaim.
             long_pullback = (trend_long and pullback[3] <= ema20_5 + atr5 * 0.20
@@ -306,6 +306,10 @@ def run_scalp_backtest(
         entry = float(entry_bar[1])
         atr1 = _atr(one[max(0, i - 20):i + 1])
         distance = max(atr1 * 1.6, atr5 * 0.45, entry * 0.0008)
+        if strategy_mode == "ai_hunter_x9":
+            # Give the sweep-reversal setup more room; position size is reduced
+            # so the nominal risk budget remains unchanged before gaps/slippage.
+            distance = max(atr1 * 2.0, atr5 * 0.60, entry * 0.0010)
         stop_pct = distance / entry
         # Reject exceptionally wide stops rather than disguising them as scalps.
         if not 0.0005 <= stop_pct <= 0.006:
@@ -420,7 +424,7 @@ def run_scalp_backtest(
             "donchian_breakout": "15m trend/ADX>=20 + 5m 20-bar Donchian breakout with volume>=1.5x + 1m confirmation",
             "elder_impulse": "15m EMA trend + rising/falling MACD histogram + 5m Force Index zero-cross near EMA20 + 1m breakout",
             "adaptive_hybrid": "15m trend/ADX regime gate; 5m EMA20 pullback for ADX 18-24 or 20-bar Donchian+1.5x volume for ADX>=24; 1m breakout",
-            "ai_hunter_x9": "15m trend context + 5m RSI/MACD/relative-volume/VWAP + 1m liquidity sweep and price confirmation; minimum 7/10 directional score",
+            "ai_hunter_x9": "15m trend context + 5m RSI/MACD/relative-volume/VWAP + 1m liquidity sweep and price confirmation; minimum 8/10 directional score",
         }[strategy_mode],
         "candles_used": {"1m": len(one), "5m": len(five), "15m": len(fifteen)},
         "period_start_ms": int(one[0][0]), "period_end_ms": int(one[-1][0]),
