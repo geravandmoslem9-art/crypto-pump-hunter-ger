@@ -1814,7 +1814,7 @@ async def _fetch_full_article_text(session, url):
 
 NEWS_TRANSLATION_CACHE = {}
 NEWS_TRANSLATION_CACHE_TTL = 86400
-NEWS_TRANSLATION_SEMAPHORE = asyncio.Semaphore(4)
+NEWS_TRANSLATION_SEMAPHORE = asyncio.Semaphore(2)
 ARTICLE_FETCH_SEMAPHORE = asyncio.Semaphore(3)
 
 
@@ -1916,7 +1916,7 @@ async def _translate_news_items(items):
     if not items:
         return items
     timeout = aiohttp.ClientTimeout(total=35, connect=8)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
         async def translate_item(item):
             original_title = item.get("title", "")
             original_summary = item.get("summary") or item.get("description", "")
@@ -1936,7 +1936,7 @@ async def _translate_news_items(items):
                 if not original:
                     return True
                 persian_chars = len(re.findall(r"[\u0600-\u06FF]", translated or ""))
-                return bool(translated) and (translated != original or persian_chars >= max(3, int(len(original) * 0.12)))
+                return bool(translated) and persian_chars >= max(3, int(len(original) * 0.12))
 
             article_ok = bool(original_article) and translated_ok(original_article, article_fa)
             article_status = "translated" if article_ok else ("partial_or_unavailable" if original_article else "summary_only")
