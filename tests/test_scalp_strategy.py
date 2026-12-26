@@ -50,8 +50,9 @@ class MultiTimeframeScalpTests(unittest.TestCase):
             one, five, fifteen, symbol="BTCUSDT", risk_usdt=15, folds=3
         )
         base_modes = {"adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse"}
-        expected = base_modes | {f"reverse_{mode}" for mode in base_modes}
+        expected = base_modes | {f"reverse_{mode}" for mode in base_modes} | {"ai_hunter_x9"}
         self.assertEqual(set(result["strategies"]), expected)
+        self.assertEqual(result["new_model"], "ai_hunter_x9")
         self.assertEqual(result["execution"], "paper_only_no_orders_sent")
         self.assertEqual(set(result["original_modes"]), base_modes)
         self.assertEqual(set(result["reversed_modes"]), {f"reverse_{mode}" for mode in base_modes})
