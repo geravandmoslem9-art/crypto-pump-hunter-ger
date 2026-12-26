@@ -556,6 +556,7 @@ async def analyze_market_model(request: MarketModelRequest):
         raise HTTPException(400, "invalid symbol")
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            now_ms = int(time.time() * 1000)
             if model == "futures":
                 symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
                 one, five, fifteen = await asyncio.gather(
@@ -563,6 +564,9 @@ async def analyze_market_model(request: MarketModelRequest):
                     fetch_lbank_ohlcv(session, symbol, "linear", "5m", limit=300),
                     fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=200),
                 )
+                one = closed_candles(one, 60_000, now_ms)
+                five = closed_candles(five, 300_000, now_ms)
+                fifteen = closed_candles(fifteen, 900_000, now_ms)
                 report = analyze_futures(one, five, fifteen, symbol)
             elif model in {"spot", "meme"}:
                 if "_" in raw_symbol:
@@ -573,14 +577,21 @@ async def analyze_market_model(request: MarketModelRequest):
                     raise HTTPException(400, "spot/meme symbol must use BASE_QUOTE format, e.g. btc_usdt")
                 if model == "spot":
                     one = await fetch_lbank_ohlcv(session, symbol, "spot", "1h", limit=500)
-                    four = aggregate_four_hour(one, now_ms=int(time.time() * 1000))
+                    one = closed_candles(one, 3_600_000, now_ms)
+                    four = aggregate_four_hour(one, now_ms=now_ms)
                     report = analyze_spot(one, four, raw_symbol.upper())
                 else:
                     five, fifteen = await asyncio.gather(
                         fetch_lbank_ohlcv(session, symbol, "spot", "5m", limit=300),
                         fetch_lbank_ohlcv(session, symbol, "spot", "15m", limit=200),
                     )
-                    report = analyze_meme_surge(five, fifteen, raw_symbol.upper(), request.turnover_usdt)
+                    five = closed_candles(five, 300_000, now_ms)
+                    fifteen = closed_candles(fifteen, 900_000, now_ms)
+                    turnover_24h = sum(
+                        float(row[6]) if len(row) > 6 else float(row[5]) * float(row[4])
+                        for row in five[-288:]
+                    )
+                    report = analyze_meme_surge(five, fifteen, raw_symbol.upper(), turnover_24h)
             else:
                 raise HTTPException(400, "model must be futures, spot or meme")
         report.update({"exchange":"LBank","generated_at":datetime.now(timezone.utc).isoformat(),
