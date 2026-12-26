@@ -24,6 +24,7 @@ from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
 from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
 from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour, closed_candles
+from market_model_backtest import backtest_futures, backtest_spot, backtest_meme
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -603,6 +604,88 @@ async def analyze_market_model(request: MarketModelRequest):
         raise HTTPException(400, str(err))
     except Exception as err:
         raise HTTPException(502, f"LBank model data unavailable: {type(err).__name__}: {str(err)[:180]}")
+
+
+class MarketModelBacktestRequest(BaseModel):
+    symbol: str
+    model: str
+    risk_usdt: float = 10.0
+    limit: int = 1000
+    fee_rate: float = 0.0006
+    slippage_rate: float = 0.0005
+    detail_limit: int = 50
+
+
+@app.post("/api/backtest/market-model")
+async def backtest_market_model(request: MarketModelBacktestRequest):
+    """Out-of-sample historical replay for futures, spot and meme models; never submits orders."""
+    model = request.model.strip().lower()
+    raw_symbol = request.symbol.strip()
+    if model not in {"futures", "spot", "meme"}:
+        raise HTTPException(400, "model must be futures, spot or meme")
+    if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    if not 0 < request.risk_usdt <= 15:
+        raise HTTPException(400, "risk_usdt must be greater than 0 and no more than 15 USDT")
+    if not 0 <= request.fee_rate <= 0.01 or not 0 <= request.slippage_rate <= 0.01:
+        raise HTTPException(400, "fee_rate and slippage_rate must be between 0 and 0.01")
+    if not 1 <= request.detail_limit <= 100:
+        raise HTTPException(400, "detail_limit must be between 1 and 100")
+
+    if model == "futures":
+        if not 1000 <= request.limit <= 5000:
+            raise HTTPException(400, "futures limit must be between 1000 and 5000")
+        symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
+        category = "linear"
+    else:
+        if not 500 <= request.limit <= 1000:
+            raise HTTPException(400, "spot/meme limit must be between 500 and 1000")
+        if "_" in raw_symbol:
+            symbol = raw_symbol.lower()
+        elif "/" in raw_symbol:
+            symbol = raw_symbol.replace("/", "_").lower()
+        else:
+            raise HTTPException(400, "spot/meme symbol must use BASE_QUOTE format, e.g. btc_usdt")
+        category = "spot"
+
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
+            if model == "futures":
+                one, five, fifteen = await asyncio.gather(
+                    fetch_lbank_ohlcv(session, symbol, category, "1m", request.limit),
+                    fetch_lbank_ohlcv(session, symbol, category, "5m", min(1000, max(500, request.limit // 3))),
+                    fetch_lbank_ohlcv(session, symbol, category, "15m", min(500, max(300, request.limit // 10))),
+                )
+                now_ms = int(time.time() * 1000)
+                one = closed_candles(one, 60_000, now_ms)
+                five = closed_candles(five, 300_000, now_ms)
+                fifteen = closed_candles(fifteen, 900_000, now_ms)
+                report = backtest_futures(one, five, fifteen, raw_symbol.upper(),
+                    request.risk_usdt, request.fee_rate, request.slippage_rate, request.detail_limit)
+            elif model == "spot":
+                one = await fetch_lbank_ohlcv(session, symbol, category, "1h", request.limit)
+                one = closed_candles(one, 3_600_000, int(time.time() * 1000))
+                report = backtest_spot(one, raw_symbol.upper(), request.risk_usdt,
+                    request.fee_rate, request.slippage_rate, request.detail_limit)
+            else:
+                five, fifteen = await asyncio.gather(
+                    fetch_lbank_ohlcv(session, symbol, category, "5m", request.limit),
+                    fetch_lbank_ohlcv(session, symbol, category, "15m", min(500, max(300, request.limit // 3))),
+                )
+                now_ms = int(time.time() * 1000)
+                five = closed_candles(five, 300_000, now_ms)
+                fifteen = closed_candles(fifteen, 900_000, now_ms)
+                report = backtest_meme(five, fifteen, raw_symbol.upper(), request.risk_usdt,
+                    request.fee_rate, request.slippage_rate, request.detail_limit)
+        report.update({
+            "exchange": "LBank", "market_type": category,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        })
+        return report
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"LBank market-model backtest unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 class ScalpWalkForwardRequest(BaseModel):
