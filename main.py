@@ -25,11 +25,12 @@ from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
 from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
 from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour, closed_candles
+
 from market_model_backtest import backtest_futures, backtest_spot, backtest_meme
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "ai-hunter-x9-multifactor-news-translation-fallback-v3-2026-12-27"
+BUILD_MARKER = "market-regime-leader-impulse-v1-2026-12-27"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
@@ -564,6 +565,179 @@ async def backtest_strategy(request: StrategyBacktestRequest):
         raise HTTPException(502, f"LBank strategy history unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
+
+
+
+def _regime_ema(values, period):
+    alpha = 2.0 / (period + 1.0)
+    value = values[0]
+    for item in values[1:]:
+        value = alpha * item + (1.0 - alpha) * value
+    return value
+
+
+def _regime_impulse(one_minute, five_minute, symbol):
+    """Closed-candle impulse detector. Returns a scored direction, not an order."""
+    if len(one_minute) < 35 or len(five_minute) < 35:
+        return {"symbol": symbol, "direction": "WAIT", "score": 0,
+                "reason": "داده کندلی کافی نیست"}
+    closes = [float(row[4]) for row in five_minute]
+    price = closes[-1]
+    ema9 = _regime_ema(closes[-30:], 9)
+    ema21 = _regime_ema(closes[-35:], 21)
+    prior = five_minute[-13:-1]
+    prior_high = max(float(row[2]) for row in prior)
+    prior_low = min(float(row[3]) for row in prior)
+    avg_volume = sum(float(row[5]) for row in five_minute[-21:-1]) / 20
+    volume_ratio = float(five_minute[-1][5]) / avg_volume if avg_volume > 0 else 0
+    roc_3 = (price / closes[-4] - 1.0) * 100 if closes[-4] else 0
+    one_closes = [float(row[4]) for row in one_minute]
+    one_roc = (one_closes[-1] / one_closes[-4] - 1.0) * 100 if one_closes[-4] else 0
+    bullish_candle = five_minute[-1][4] > five_minute[-1][1]
+    bearish_candle = five_minute[-1][4] < five_minute[-1][1]
+    long_score = 0
+    short_score = 0
+    long_reasons, short_reasons = [], []
+    if ema9 > ema21 and price > ema9:
+        long_score += 1; long_reasons.append("EMA9 بالای EMA21 و قیمت بالای EMA9")
+    if ema9 < ema21 and price < ema9:
+        short_score += 1; short_reasons.append("EMA9 زیر EMA21 و قیمت زیر EMA9")
+    if volume_ratio >= 1.5:
+        if bullish_candle:
+            long_score += 1; long_reasons.append("حجم حداقل ۱٫۵ برابر میانگین")
+        elif bearish_candle:
+            short_score += 1; short_reasons.append("حجم حداقل ۱٫۵ برابر میانگین")
+    if roc_3 >= 0.18:
+        long_score += 1; long_reasons.append("شتاب مثبت ۳ کندل اخیر")
+    if roc_3 <= -0.18:
+        short_score += 1; short_reasons.append("شتاب منفی ۳ کندل اخیر")
+    if price > prior_high:
+        long_score += 1; long_reasons.append("شکست سقف ۱۲ کندل")
+    if price < prior_low:
+        short_score += 1; short_reasons.append("شکست کف ۱۲ کندل")
+    if one_roc > 0.05:
+        long_score += 1; long_reasons.append("تأیید مومنتوم ۱ دقیقه")
+    if one_roc < -0.05:
+        short_score += 1; short_reasons.append("تأیید مومنتوم ۱ دقیقه")
+    extension = (price / ema21 - 1.0) * 100 if ema21 else 0
+    # Reject late entries when the 5m price has already stretched too far from its short EMA.
+    if extension > 1.25:
+        long_score = min(long_score, 2)
+        long_reasons.append("حرکت صعودی بیش‌ازحد کشیده؛ جلوگیری از تعقیب قیمت")
+    if extension < -1.25:
+        short_score = min(short_score, 2)
+        short_reasons.append("حرکت نزولی بیش‌ازحد کشیده؛ جلوگیری از تعقیب قیمت")
+    direction = "LONG" if long_score > short_score else "SHORT" if short_score > long_score else "WAIT"
+    score = max(long_score, short_score)
+    return {
+        "symbol": symbol, "direction": direction, "score": score,
+        "long_score": long_score, "short_score": short_score,
+        "volume_ratio": round(volume_ratio, 2), "roc_3x5m_percent": round(roc_3, 3),
+        "roc_3x1m_percent": round(one_roc, 3), "extension_from_ema21_percent": round(extension, 3),
+        "price": price, "reasons": long_reasons if direction == "LONG" else short_reasons if direction == "SHORT" else [],
+        "candle_time_ms": int(five_minute[-1][0]),
+    }
+
+
+class MarketRegimeRequest(BaseModel):
+    scan_limit: int = 12
+    risk_usdt: float = 2.5
+
+
+@app.post("/api/models/market-regime")
+async def analyze_market_regime(request: MarketRegimeRequest):
+    """Leader-led market regime and early impulse scanner; analysis only, no orders."""
+    if request.scan_limit < 5 or request.scan_limit > 20:
+        raise HTTPException(400, "scan_limit must be between 5 and 20")
+    if request.risk_usdt <= 0 or request.risk_usdt > 15:
+        raise HTTPException(400, "risk_usdt must be greater than 0 and no more than 15 USDT")
+    leaders = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    timeout = aiohttp.ClientTimeout(total=100)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            now_ms = int(time.time() * 1000)
+            semaphore = asyncio.Semaphore(4)
+
+            async def read_pair(symbol):
+                async with semaphore:
+                    one, five = await asyncio.gather(
+                        fetch_lbank_ohlcv(session, symbol, "linear", "1m", limit=120),
+                        fetch_lbank_ohlcv(session, symbol, "linear", "5m", limit=120),
+                    )
+                one = closed_candles(one, 60_000, now_ms)
+                five = closed_candles(five, 300_000, now_ms)
+                return _regime_impulse(one, five, symbol)
+
+            leader_results = await asyncio.gather(*(read_pair(symbol) for symbol in leaders))
+            long_leaders = sum(item["direction"] == "LONG" and item["score"] >= 3 for item in leader_results)
+            short_leaders = sum(item["direction"] == "SHORT" and item["score"] >= 3 for item in leader_results)
+            if long_leaders >= 2 and long_leaders > short_leaders:
+                leader_regime = "BULLISH"
+            elif short_leaders >= 2 and short_leaders > long_leaders:
+                leader_regime = "BEARISH"
+            else:
+                leader_regime = "NEUTRAL"
+
+            tickers = await fetch_market_tickers(session, "linear")
+            excluded = set(leaders)
+            candidates = [row for row in tickers if row["symbol"].upper().replace("_", "") not in excluded]
+            candidates = candidates[:request.scan_limit]
+
+            async def scan_candidate(row):
+                symbol = row["symbol"].upper().replace("_", "")
+                try:
+                    result = await read_pair(symbol)
+                    result["turnover24_usdt"] = round(float(row.get("turnover24") or 0), 2)
+                    return result
+                except Exception as err:
+                    return {"symbol": symbol, "direction": "WAIT", "score": 0,
+                            "reason": f"داده ناموجود: {type(err).__name__}"}
+
+            scanned = await asyncio.gather(*(scan_candidate(row) for row in candidates))
+            valid = [item for item in scanned if item.get("direction") in ("LONG", "SHORT")]
+            bullish_breadth = sum(item["direction"] == "LONG" for item in valid)
+            bearish_breadth = sum(item["direction"] == "SHORT" for item in valid)
+            breadth_total = max(1, len(valid))
+            breadth_up_pct = round(bullish_breadth / breadth_total * 100, 1)
+            breadth_down_pct = round(bearish_breadth / breadth_total * 100, 1)
+
+            if leader_regime == "BULLISH" and breadth_up_pct >= 55:
+                market_state = "RISK_ON"
+                chosen_direction = "LONG"
+            elif leader_regime == "BEARISH" and breadth_down_pct >= 55:
+                market_state = "RISK_OFF"
+                chosen_direction = "SHORT"
+            else:
+                market_state = "MIXED_OR_UNCONFIRMED"
+                chosen_direction = "WAIT"
+
+            opportunities = [
+                item for item in scanned
+                if item.get("direction") == chosen_direction and item.get("score", 0) >= 4
+                and item.get("volume_ratio", 0) >= 1.5
+            ] if chosen_direction != "WAIT" else []
+            opportunities.sort(key=lambda item: (item.get("score", 0), item.get("volume_ratio", 0)), reverse=True)
+            return {
+                "strategy": "leader_led_market_regime_early_impulse_v1",
+                "exchange": "LBank", "market_type": "USDT perpetual futures",
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "leader_regime": leader_regime, "market_state": market_state,
+                "direction": chosen_direction,
+                "leaders": leader_results,
+                "market_breadth": {
+                    "scanned_markets": len(scanned), "valid_directional_signals": len(valid),
+                    "bullish_percent": breadth_up_pct, "bearish_percent": breadth_down_pct,
+                },
+                "opportunities": opportunities[:10],
+                "watchlist": scanned,
+                "risk_usdt_reference": request.risk_usdt,
+                "execution": "analysis_only_no_orders_sent",
+                "warning": "این مدل آزمایشی است؛ تأیید هم‌زمان رهبران بازار احتمال خطا را حذف نمی‌کند. تا پایان بک‌تست و paper trading هیچ سفارش واقعی ارسال نمی‌شود.",
+            }
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise HTTPException(502, f"LBank market-regime scan unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 class MarketModelRequest(BaseModel):
