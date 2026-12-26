@@ -89,15 +89,21 @@ def analyze_futures(candles_1m: list[list[float]], candles_5m: list[list[float]]
             "execution":"analysis_only_no_orders_sent"}
 
 
-def aggregate_four_hour(candles_1h: list[list[float]]) -> list[list[float]]:
-    """Build only fully closed 4h bars from hourly candles; reject gaps/incomplete buckets."""
+def aggregate_four_hour(candles_1h: list[list[float]], now_ms: int | None = None) -> list[list[float]]:
+    """Build only fully closed 4h bars from closed hourly candles; reject gaps/incomplete buckets."""
     hourly = _clean(candles_1h, minimum=60)
+    if now_ms is not None:
+        hourly = [row for row in hourly if int(row[0]) + 3_600_000 <= now_ms]
+    if len(hourly) < 60:
+        raise ValueError("not enough closed hourly candles to build 4h trend history")
     buckets: dict[int, list[list[float]]] = {}
     for row in hourly:
         bucket = int(row[0] // 14_400_000) * 14_400_000
         buckets.setdefault(bucket, []).append(row)
     result = []
     for bucket, rows in sorted(buckets.items()):
+        if now_ms is not None and bucket + 14_400_000 > now_ms:
+            continue
         rows = sorted(rows, key=lambda x: x[0])
         if len(rows) != 4:
             continue
