@@ -28,7 +28,7 @@ from market_model_backtest import backtest_futures, backtest_spot, backtest_meme
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "ai-hunter-x9-multifactor-jsonld-news-v2-2026-12-27"
+BUILD_MARKER = "ai-hunter-x9-multifactor-news-translation-fallback-v3-2026-12-27"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
@@ -1843,12 +1843,42 @@ async def _translate_news_text_fa(value, session):
     if persian_chars >= max(8, int(len(text_value) * 0.55)):
         return text_value
 
+    def translation_quality(original, translated):
+        if not original:
+            return True
+        persian_count = len(re.findall(r"[\\u0600-\\u06FF]", translated or ""))
+        return bool(translated) and translated.strip() != original.strip() and persian_count >= max(3, int(len(original) * 0.12))
+
+    async def translate_with_mymemory(value):
+        # MyMemory accepts short requests; split long paragraphs to avoid silent truncation.
+        pieces = _translation_chunks(value, max_chars=450)
+        async def translate_piece(piece):
+            try:
+                async with NEWS_TRANSLATION_SEMAPHORE:
+                    async with session.get(
+                        "https://api.mymemory.translated.net/get",
+                        params={"q": piece, "langpair": "en|fa"},
+                        timeout=aiohttp.ClientTimeout(total=10, connect=4),
+                    ) as response:
+                        if response.status != 200:
+                            return ""
+                        payload = await response.json(content_type=None)
+                result = html.unescape(str((payload.get("responseData") or {}).get("translatedText") or "")).strip()
+                return result if translation_quality(piece, result) else ""
+            except Exception:
+                return ""
+        results = await asyncio.gather(*(translate_piece(piece) for piece in pieces))
+        if not results or any(not item for item in results):
+            return ""
+        return "\\n\\n".join(results).strip()
+
     async def translate_chunk(chunk):
         cached = NEWS_TRANSLATION_CACHE.get(chunk)
         now = time.time()
         if cached and now - cached[0] < NEWS_TRANSLATION_CACHE_TTL:
             return cached[1]
         url = "https://translate.googleapis.com/translate_a/single"
+        translated = ""
         try:
             async with NEWS_TRANSLATION_SEMAPHORE:
                 async with session.get(
@@ -1860,11 +1890,18 @@ async def _translate_news_text_fa(value, session):
                 str(part[0]) for part in (payload[0] or [])
                 if isinstance(part, list) and part and part[0]
             ).strip()
-            if translated:
-                NEWS_TRANSLATION_CACHE[chunk] = (now, translated)
-                return translated
         except Exception:
-            pass
+            translated = ""
+
+        # A non-empty provider response can still be mostly untranslated English.
+        # Retry weak chunks through a second independent translation provider.
+        if not translation_quality(chunk, translated):
+            fallback = await translate_with_mymemory(chunk)
+            if translation_quality(chunk, fallback):
+                translated = fallback
+        if translated:
+            NEWS_TRANSLATION_CACHE[chunk] = (now, translated)
+            return translated
         return chunk
 
     chunks = _translation_chunks(text_value)
