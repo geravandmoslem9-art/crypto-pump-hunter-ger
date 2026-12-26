@@ -51,6 +51,44 @@ def _validate_rows(rows: list[list[float]], label: str) -> list[list[float]]:
     return cleaned
 
 
+
+def _rsi(values: list[float], period: int = 14) -> float:
+    if len(values) < period + 1:
+        return 50.0
+    changes = [values[i] - values[i - 1] for i in range(len(values) - period, len(values))]
+    gains = sum(max(x, 0.0) for x in changes) / period
+    losses = sum(max(-x, 0.0) for x in changes) / period
+    if losses <= 1e-12:
+        return 100.0 if gains > 0 else 50.0
+    rs = gains / losses
+    return 100.0 - (100.0 / (1.0 + rs))
+
+
+def _macd_hist_pair(values: list[float]) -> tuple[float, float]:
+    if len(values) < 35:
+        return 0.0, 0.0
+    fast, slow = values[0], values[0]
+    macd, hist = [], []
+    for value in values:
+        fast = (2.0 / 13.0) * value + (11.0 / 13.0) * fast
+        slow = (2.0 / 27.0) * value + (25.0 / 27.0) * slow
+        macd.append(fast - slow)
+    signal = macd[0]
+    for value in macd:
+        signal = (2.0 / 10.0) * value + (8.0 / 10.0) * signal
+        hist.append(value - signal)
+    return hist[-1], hist[-2]
+
+
+def _rolling_vwap(rows: list[list[float]], period: int = 20) -> float:
+    sample = rows[-period:]
+    volume = sum(max(0.0, row[5]) for row in sample)
+    if volume <= 0:
+        return sample[-1][4] if sample else 0.0
+    return sum(((row[2] + row[3] + row[4]) / 3.0) * max(0.0, row[5])
+               for row in sample) / volume
+
+
 def run_scalp_backtest(
     candles_1m: list[list[float]], candles_5m: list[list[float]],
     candles_15m: list[list[float]], *, symbol: str,
@@ -64,7 +102,7 @@ def run_scalp_backtest(
     if (not isfinite(fee_rate) or not isfinite(slippage_rate)
             or fee_rate < 0 or slippage_rate < 0):
         raise ValueError("fee_rate and slippage_rate must be finite and non-negative")
-    allowed_modes = {"raschke_pullback", "donchian_breakout", "elder_impulse", "adaptive_hybrid"}
+    allowed_modes = {"raschke_pullback", "donchian_breakout", "elder_impulse", "adaptive_hybrid", "ai_hunter_x9"}
     if strategy_mode not in allowed_modes:
         raise ValueError(f"strategy_mode must be one of {sorted(allowed_modes)}")
     one = _validate_rows(candles_1m, "1m")
@@ -97,6 +135,11 @@ def run_scalp_backtest(
         last15 = h15[-1][4]
         trend_long = ema20_15 > ema50_15 and ema20_15 > ema20_15_prev and last15 > ema20_15 and adx15 >= 16
         trend_short = ema20_15 < ema50_15 and ema20_15 < ema20_15_prev and last15 < ema20_15 and adx15 >= 16
+        if strategy_mode == "ai_hunter_x9":
+            # X9 uses the 15m trend as context; entries require multi-factor
+            # confirmation and a 1m liquidity sweep.
+            trend_long = ema20_15 > ema50_15 and last15 > ema20_15
+            trend_short = ema20_15 < ema50_15 and last15 < ema20_15
         if strategy_mode == "elder_impulse":
             # Elder-style impulse confirmation: MACD histogram slope must agree with the trend.
             macd_values = []
@@ -132,7 +175,62 @@ def run_scalp_backtest(
             continue
         pullback = h5[-1]
         long_pullback = short_pullback = False
-        if strategy_mode == "raschke_pullback":
+        x9_long_score = x9_short_score = 0
+        x9_factors: dict[str, Any] = {}
+        if strategy_mode == "ai_hunter_x9":
+            five_closes = [x[4] for x in h5]
+            rsi5 = _rsi(five_closes[-40:], 14)
+            macd_now, macd_prev = _macd_hist_pair(five_closes[-80:])
+            volume_base = sum(x[5] for x in h5[-21:-1]) / 20.0
+            relative_volume = pullback[5] / volume_base if volume_base > 0 else 0.0
+            vwap5 = _rolling_vwap(h5, 20)
+            recent_1m = one[max(0, i - 12):i]
+            prior_lows = [x[3] for x in recent_1m]
+            prior_highs = [x[2] for x in recent_1m]
+            sweep_low = min(prior_lows) if prior_lows else float("inf")
+            sweep_high = max(prior_highs) if prior_highs else float("-inf")
+            candle = one[i]
+            body = abs(candle[4] - candle[1])
+            lower_wick = min(candle[1], candle[4]) - candle[3]
+            upper_wick = candle[2] - max(candle[1], candle[4])
+            bullish_sweep = bool(prior_lows) and candle[3] < sweep_low and candle[4] > sweep_low and candle[4] > candle[1] and lower_wick >= body * 0.5
+            bearish_sweep = bool(prior_highs) and candle[2] > sweep_high and candle[4] < sweep_high and candle[4] < candle[1] and upper_wick >= body * 0.5
+            prior_trigger = one[i - 3:i]
+            trigger_high = max(x[2] for x in prior_trigger) if len(prior_trigger) == 3 else float("inf")
+            trigger_low = min(x[3] for x in prior_trigger) if len(prior_trigger) == 3 else float("-inf")
+            long_votes = {
+                "15m_trend": 2 if trend_long else 0,
+                "adx_strength": 1 if adx15 >= 18 else 0,
+                "rsi_momentum": 1 if 52 <= rsi5 <= 72 else 0,
+                "macd_momentum": 1 if macd_now > macd_prev else 0,
+                "relative_volume": 1 if relative_volume >= 1.3 else 0,
+                "vwap_position": 1 if candle[4] > vwap5 else 0,
+                "liquidity_sweep": 2 if bullish_sweep else 0,
+                "price_confirmation": 1 if candle[4] > trigger_high else 0,
+            }
+            short_votes = {
+                "15m_trend": 2 if trend_short else 0,
+                "adx_strength": 1 if adx15 >= 18 else 0,
+                "rsi_momentum": 1 if 28 <= rsi5 <= 48 else 0,
+                "macd_momentum": 1 if macd_now < macd_prev else 0,
+                "relative_volume": 1 if relative_volume >= 1.3 else 0,
+                "vwap_position": 1 if candle[4] < vwap5 else 0,
+                "liquidity_sweep": 2 if bearish_sweep else 0,
+                "price_confirmation": 1 if candle[4] < trigger_low else 0,
+            }
+            x9_long_score = sum(long_votes.values())
+            x9_short_score = sum(short_votes.values())
+            x9_factors = {
+                "long": long_votes, "short": short_votes,
+                "rsi_5m": round(rsi5, 2), "macd_histogram": round(macd_now, 8),
+                "relative_volume_5m": round(relative_volume, 3),
+                "vwap_5m": round(vwap5, 8),
+                "liquidity_sweep": "bullish" if bullish_sweep else "bearish" if bearish_sweep else "none",
+                "minimum_score": 7,
+            }
+            long_pullback = x9_long_score >= 7 and x9_long_score >= x9_short_score + 2
+            short_pullback = x9_short_score >= 7 and x9_short_score >= x9_long_score + 2
+        elif strategy_mode == "raschke_pullback":
             # Raschke-style trend pullback to EMA20, then reclaim.
             long_pullback = (trend_long and pullback[3] <= ema20_5 + atr5 * 0.20
                              and pullback[4] > ema20_5 and pullback[4] >= pullback[1])
@@ -297,6 +395,8 @@ def run_scalp_backtest(
             "trend_15m": "bullish" if trend_long else "bearish",
             "strategy_mode": strategy_mode,
             "direction_mode": "reversed" if reverse_signals else "original",
+            "x9_score": max(x9_long_score, x9_short_score) if strategy_mode == "ai_hunter_x9" else None,
+            "x9_factors": x9_factors if strategy_mode == "ai_hunter_x9" else None,
             "pullback_5m": (
                 "donchian_20_breakout" if strategy_mode == "donchian_breakout"
                 or (strategy_mode == "adaptive_hybrid" and adx15 >= 24)
@@ -320,6 +420,7 @@ def run_scalp_backtest(
             "donchian_breakout": "15m trend/ADX>=20 + 5m 20-bar Donchian breakout with volume>=1.5x + 1m confirmation",
             "elder_impulse": "15m EMA trend + rising/falling MACD histogram + 5m Force Index zero-cross near EMA20 + 1m breakout",
             "adaptive_hybrid": "15m trend/ADX regime gate; 5m EMA20 pullback for ADX 18-24 or 20-bar Donchian+1.5x volume for ADX>=24; 1m breakout",
+            "ai_hunter_x9": "15m trend context + 5m RSI/MACD/relative-volume/VWAP + 1m liquidity sweep and price confirmation; minimum 7/10 directional score",
         }[strategy_mode],
         "candles_used": {"1m": len(one), "5m": len(five), "15m": len(fifteen)},
         "period_start_ms": int(one[0][0]), "period_end_ms": int(one[-1][0]),
@@ -382,6 +483,7 @@ def run_scalp_walk_forward(
         "folds": reports, "out_of_sample": summarize_trades(all_trades, initial_equity=500.0),
         "trades": all_trades,
         "method": "Three sequential out-of-sample folds; 15m/5m context is restricted to candles fully closed before each 1m signal; no parameter optimization.",
+        "model_notes": (["X9 is a technical-only prototype. Timestamp-aligned historical news, funding and open-interest feeds are not included in this backtest."] if strategy_mode == "ai_hunter_x9" else []),
         "execution": "paper_only_no_orders_sent",
         "limitations": [
             "15 USDT is nominal risk sizing, not a hard loss cap.",
@@ -410,6 +512,11 @@ def run_strategy_lab_walk_forward(
                 slippage_rate=slippage_rate, folds=folds, strategy_mode=mode,
                 reverse_signals=reversed_mode,
             )
+    results["ai_hunter_x9"] = run_scalp_walk_forward(
+        candles_1m, candles_5m, candles_15m, symbol=symbol,
+        risk_usdt=risk_usdt, fee_rate=fee_rate,
+        slippage_rate=slippage_rate, folds=folds, strategy_mode="ai_hunter_x9",
+    )
     def rank_key(mode: str):
         stats = results[mode]["out_of_sample"]
         pf = stats.get("profit_factor")
@@ -418,13 +525,14 @@ def run_strategy_lab_walk_forward(
     ranked = sorted(results, key=rank_key, reverse=True)
     return {
         "symbol": symbol,
-        "method": "Four fixed strategies and four strict direction-inverted counterparts compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
+        "method": "Four original strategies, four strict direction-inverted counterparts, and AI Hunter X9 compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
         "risk_usdt_per_trade": risk_usdt,
         "cost_assumptions": {"fee_rate_per_side": fee_rate, "slippage_rate_per_side": slippage_rate},
         "strategies": results,
         "ranking_by_oos_profit_factor_then_net_pnl": ranked,
         "original_modes": list(modes),
         "reversed_modes": [f"reverse_{mode}" for mode in modes],
+        "new_model": "ai_hunter_x9",
         "execution": "paper_only_no_orders_sent",
         "selection_policy": "No strategy is promoted unless OOS net PnL > 0, profit factor > 1.15, max drawdown < 10%, and at least 50 OOS trades across the test set. This is a research gate, not a guarantee.",
     }
