@@ -1040,8 +1040,8 @@ def _regime_stats(trades, initial_equity=1000.0):
     }
 
 
-async def _lbank_leverage_for_notional(session, symbol, notional_usdt):
-    """Fetch public LBank risk tiers and choose the max leverage valid for this position notional."""
+async def _lbank_leverage_for_margin(session, symbol, margin_usdt):
+    """Fetch LBank risk tiers and select the highest leverage whose tier covers margin × leverage."""
     url = "https://openapi.lbank.com/api/v3/market/risk-limit"
     headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
     async with session.post(url, json={"symbol": symbol}, headers=headers) as response:
@@ -1059,14 +1059,13 @@ async def _lbank_leverage_for_notional(session, symbol, notional_usdt):
             cap = float(row.get("riskLimitValue") or 0)
             lev = float(row.get("maxLeverage") or 0)
             mmr = float(row.get("maintenanceMargin") or 0)
-            if cap > 0 and lev >= 1 and mmr >= 0:
+            if cap > 0 and lev >= 1 and mmr >= 0 and cap >= margin_usdt * lev:
                 tiers.append({"risk_limit_usdt": cap, "max_leverage": lev, "maintenance_margin_rate": mmr})
         except (TypeError, ValueError):
             continue
-    eligible = sorted((x for x in tiers if x["risk_limit_usdt"] >= notional_usdt), key=lambda x:x["risk_limit_usdt"])
-    if not eligible:
+    if not tiers:
         return None
-    tier = eligible[0]
+    tier = max(tiers, key=lambda x:x["max_leverage"])
     return {"max_leverage": tier["max_leverage"], "risk_limit_usdt": tier["risk_limit_usdt"],
             "maintenance_margin_rate": tier["maintenance_margin_rate"]}
 
@@ -1124,26 +1123,18 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
                                  "turnover":float(ticker_map[sym].get("turnover24") or 0)})
             universe.sort(key=lambda x:x["turnover"], reverse=True)
             selected = universe[:request.scan_limit]
+            skipped = []
             leverage_results = await asyncio.gather(*(
-                _lbank_leverage_for_notional(
-                    session, asset["symbol"], request.margin_per_trade_usdt * 200.0
-                ) for asset in selected
+                _lbank_leverage_for_margin(session, asset["symbol"], request.margin_per_trade_usdt)
+                for asset in selected
             ), return_exceptions=True)
             leverage_by_symbol = {}
             leverage_checked = []
             for asset, leverage_info in zip(selected, leverage_results):
                 if isinstance(leverage_info, Exception) or not leverage_info:
-                    skipped.append({"symbol": asset["symbol"], "reason": "LBank leverage/risk tier unavailable for requested position size"})
+                    skipped.append({"symbol": asset["symbol"], "reason": "LBank leverage/risk tier unavailable for $20 margin position"})
                     continue
-                # Query the risk tier again at the actual selected tier's notional; the first pass
-                # only confirms that at least one valid tier exists up to the 200x search ceiling.
-                lev = min(200.0, float(leverage_info["max_leverage"]))
-                actual_notional = request.margin_per_trade_usdt * lev
-                actual_info = await _lbank_leverage_for_notional(session, asset["symbol"], actual_notional)
-                if not actual_info:
-                    skipped.append({"symbol": asset["symbol"], "reason": "No LBank risk tier covers position notional"})
-                    continue
-                leverage_by_symbol[asset["symbol"]] = actual_info
+                leverage_by_symbol[asset["symbol"]] = leverage_info
                 leverage_checked.append(asset)
             selected = leverage_checked
             semaphore = asyncio.Semaphore(8)
@@ -1158,7 +1149,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
         basket = {t:sum(m[t] for m in leader_maps)/3 for t in shared_leader_times}
         basket_times = sorted(basket)
         split_time = basket_times[int(len(basket_times)*0.70)] if len(basket_times)>20 else 0
-        all_trades, oos_trades, asset_reports, skipped = [], [], [], []
+        all_trades, oos_trades, asset_reports = [], [], []
         for asset, candles in zip(selected, candidate_rows):
             if isinstance(candles, Exception) or len(candles) < 300:
                 skipped.append({"symbol":asset["symbol"],"reason":"insufficient historical candles"})
