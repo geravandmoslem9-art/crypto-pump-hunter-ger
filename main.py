@@ -1016,8 +1016,7 @@ class MarketRegimeBacktestRequest(BaseModel):
     wallet_balance_usdt: float = 1000.0
     margin_per_trade_usdt: float = 20.0
     max_margin_fraction: float = 0.20
-    stop_loss_usdt: float = 23.0
-    target_r_multiple: float = 2.0
+    stop_loss_usdt: float = 20.0
     fee_rate: float = 0.0006
     slippage_rate: float = 0.0005
     correlation_threshold: float = 0.65
@@ -1026,7 +1025,6 @@ class MarketRegimeBacktestRequest(BaseModel):
     asset_momentum_threshold: float = 0.002
     breakout_window: int = 16
     candle_close_location_threshold: float = 0.70
-    require_two_hourly_candles: bool = True
     leverage_cap: float | None = None
 
 
@@ -1122,8 +1120,6 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         raise HTTPException(400, "max_margin_fraction must be between 0.01 and 0.20")
     if not 1 <= request.stop_loss_usdt <= request.wallet_balance_usdt:
         raise HTTPException(400, "stop_loss_usdt must be between 1 and wallet balance")
-    if not 0.5 <= request.target_r_multiple <= 10:
-        raise HTTPException(400, "target_r_multiple must be between 0.5 and 10")
     if not 0 <= request.fee_rate <= 0.01 or not 0 <= request.slippage_rate <= 0.01:
         raise HTTPException(400, "fee_rate and slippage_rate must be between 0 and 0.01")
     if not 0.2 <= request.correlation_threshold <= 0.95:
@@ -1226,7 +1222,6 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         basket_times = sorted(basket)
         split_time = basket_times[int(len(basket_times)*0.70)] if len(basket_times)>20 else 0
         all_trades, oos_trades, asset_reports = [], [], []
-        hourly_confirmation_rejected = 0
         for asset, candles in zip(selected, candidate_rows):
             if isinstance(candles, Exception) or len(candles) < 300:
                 skipped.append({"symbol":asset["symbol"],"reason":"insufficient historical candles"})
@@ -1234,8 +1229,6 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             returns = _returns_by_time(candles)
             candle_by_ts = {int(c[0]):c for c in candles}
             hourly_rows = hourly_by_symbol.get(asset["symbol"], [])
-            hourly_by_ts = {int(c[0]): c for c in hourly_rows}
-            hourly_times = sorted(hourly_by_ts)
             times = sorted(set(returns).intersection(basket))
             trades_for_asset=[]
             i=100
@@ -1274,27 +1267,6 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                     direction="SHORT"
                 if not direction:
                     i+=1; continue
-                if request.require_two_hourly_candles:
-                    # Only use fully closed 1h candles available before this 15m signal candle.
-                    completed_hour_times = [ht for ht in hourly_times if ht + 3600000 <= ts]
-                    if len(completed_hour_times) < 2:
-                        hourly_confirmation_rejected += 1
-                        i += 1
-                        continue
-                    h1_ts, h2_ts = completed_hour_times[-2], completed_hour_times[-1]
-                    if h2_ts - h1_ts != 3600000:
-                        hourly_confirmation_rejected += 1
-                        i += 1
-                        continue
-                    h1, h2 = hourly_by_ts[h1_ts], hourly_by_ts[h2_ts]
-                    if direction == "LONG":
-                        hourly_ok = float(h1[4]) > float(h1[1]) and float(h2[4]) > float(h2[1])
-                    else:
-                        hourly_ok = float(h1[4]) < float(h1[1]) and float(h2[4]) < float(h2[1])
-                    if not hourly_ok:
-                        hourly_confirmation_rejected += 1
-                        i += 1
-                        continue
                 entry=float(nxt[1])
                 leverage_info = leverage_by_symbol.get(asset["symbol"])
                 if not leverage_info:
@@ -1305,26 +1277,56 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 notional = margin * leverage
                 qty = notional / entry
                 round_trip_cost_rate = 2.0 * (request.fee_rate + request.slippage_rate)
-                stop_pct = max(0.0001, request.stop_loss_usdt / notional - round_trip_cost_rate)
-                target_pct = stop_pct * request.target_r_multiple
+                # The $20 stop is a gross price loss; fees and slippage are deducted separately below.
+                stop_pct = request.stop_loss_usdt / notional
                 stop=entry*(1-stop_pct if direction=="LONG" else 1+stop_pct)
-                target=entry*(1+target_pct if direction=="LONG" else 1-target_pct)
-                exit_price=float(candles[min(len(candles)-1, candles.index(nxt)+12)][4])
-                exit_reason="time_exit"
                 entry_index=candles.index(nxt)
-                exit_index=min(len(candles)-1, entry_index+12)
-                for future_index, future in enumerate(candles[entry_index: min(len(candles),entry_index+13)], start=entry_index):
+                entry_time_ms=int(nxt[0])
+                # Wait for two complete, consecutive 1h candles that close in the trade direction.
+                first_full_hour=((entry_time_ms+3599999)//3600000)*3600000
+                eligible_hours=[h for h in hourly_rows if int(h[0])>=first_full_hour]
+                hourly_exit_time=None
+                hourly_exit_price=None
+                previous_hour=None
+                for hour in eligible_hours:
+                    hour_ts=int(hour[0])
+                    aligned=(float(hour[4])>float(hour[1])) if direction=="LONG" else (float(hour[4])<float(hour[1]))
+                    if previous_hour is not None and hour_ts-int(previous_hour[0])==3600000:
+                        prev_aligned=(float(previous_hour[4])>float(previous_hour[1])) if direction=="LONG" else (float(previous_hour[4])<float(previous_hour[1]))
+                        if prev_aligned and aligned:
+                            hourly_exit_time=hour_ts+3600000
+                            hourly_exit_price=float(hour[4])
+                            break
+                    previous_hour=hour
+                # Retain the former 12x15m maximum-hold as a safety fallback if no 1h pair forms.
+                fallback_index=min(len(candles)-1,entry_index+12)
+                fallback_time=int(candles[fallback_index][0])+900000
+                planned_exit_time=min(hourly_exit_time,fallback_time) if hourly_exit_time is not None else fallback_time
+                use_hourly_exit=hourly_exit_time is not None and hourly_exit_time<=fallback_time
+                exit_price=float(hourly_exit_price if use_hourly_exit else candles[fallback_index][4])
+                exit_reason="two_hourly_candles" if use_hourly_exit else "max_hold_time"
+                exit_time_ms=planned_exit_time
+                exit_index=fallback_index
+                # Check 15m candles up to the planned exit; the stop takes precedence if touched first.
+                for future_index in range(entry_index,min(len(candles),fallback_index+1)):
+                    future=candles[future_index]
+                    candle_close_time=int(future[0])+900000
+                    if candle_close_time>planned_exit_time:
+                        break
                     hi,lo=float(future[2]),float(future[3])
-                    if direction=="LONG":
-                        if lo<=stop: exit_price=stop; exit_reason="stop"; exit_index=future_index; break
-                        if hi>=target: exit_price=target; exit_reason="target"; exit_index=future_index; break
-                    else:
-                        if hi>=stop: exit_price=stop; exit_reason="stop"; exit_index=future_index; break
-                        if lo<=target: exit_price=target; exit_reason="target"; exit_index=future_index; break
+                    stop_hit=(lo<=stop) if direction=="LONG" else (hi>=stop)
+                    if stop_hit:
+                        exit_price=stop
+                        exit_reason="stop"
+                        exit_time_ms=candle_close_time
+                        exit_index=future_index
+                        break
+                if exit_reason=="two_hourly_candles":
+                    exit_time_ms=hourly_exit_time
                 gross=(exit_price-entry)*qty*(1 if direction=="LONG" else -1)
                 costs=(entry+exit_price)*qty*(request.fee_rate+request.slippage_rate)
                 trade={"symbol":asset["symbol"],"direction":direction,"entry_time_ms":int(nxt[0]),
-                       "exit_time_ms":int(candles[exit_index][0]), "exit_reason":exit_reason,
+                       "exit_time_ms":int(exit_time_ms), "exit_reason":exit_reason,
                        "correlation":round(corr,4),"volume_ratio":round(vol_ratio,2),
                        "leader_momentum":round(basket_mom,6),"asset_momentum":round(coin_mom,6),
                        "breakout_window":request.breakout_window,"close_location":round(close_location,3),
@@ -1380,7 +1382,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             asset_reports.append({"symbol":symbol,"trades":len(symbol_trades),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in symbol_trades),4)})
         return {
-            "strategy":"cmc_top100_leader_correlation_15m_with_two_closed_1h_candle_confirmation_v2",
+            "strategy":"cmc_top100_leader_correlation_15m_with_two_closed_1h_candle_exit_v3",
             "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
             "requested_days":request.days,"candles_requested_per_asset":limit,
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
@@ -1391,7 +1393,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "asset_momentum_threshold":request.asset_momentum_threshold,
                 "breakout_window":request.breakout_window,
                 "candle_close_location_threshold":request.candle_close_location_threshold},
-            "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; when enabled, require the candidate asset's two most recent fully closed consecutive 1h candles to both close in trade direction; next 15m candle open",
+            "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; enter at next 15m candle open without 1h pre-entry confirmation",
+            "exit_rules":"gross stop-loss of $20 per trade excluding fees/slippage; otherwise exit at the close of the second of two consecutive fully closed 1h candles in trade direction; 12x15m max-hold fallback remains active",
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
@@ -1399,8 +1402,9 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "max_open_positions":max_open_positions,"peak_concurrent_positions":peak_open_positions,
                 "peak_open_margin_usdt":round(peak_open_margin,4),"portfolio_skipped_trades":len(skipped_portfolio),
                 "ending_equity_usdt":round(request.wallet_balance_usdt + sum(t["net_pnl_usdt"] for t in all_trades),4),
-                "stop_loss_target_usdt_per_trade":request.stop_loss_usdt,
-                "target_r_multiple":request.target_r_multiple,"leverage_cap":request.leverage_cap,"margin_mode":"CROSS_SIMULATION"},
+                "stop_loss_gross_usdt_per_trade_excluding_costs":request.stop_loss_usdt,
+                "take_profit_rule":"two_consecutive_closed_1h_candles_in_trade_direction",
+                "max_hold_fallback_15m_bars":12,"leverage_cap":request.leverage_cap,"margin_mode":"CROSS_SIMULATION"},
             "leverage_source":"LBank V3 public market/risk-limit maxLeverage and maintenanceMargin tiers",
             "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
             "full_sample":_regime_stats(all_trades, request.wallet_balance_usdt),
@@ -1408,8 +1412,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             "oos_split":"chronological 70/30 by shared leader-basket timestamps",
             "trades":all_trades[:100],"asset_breakdown":asset_reports,
             "limitations":["Current CMC top-100 constituents are applied retrospectively (survivorship bias).",
-                           "15m-only replay; 1m confirmation is not yet included in this 30-day run.",
-                           "OHLCV stop/target ordering is conservative: stop is assumed first if both touch in one candle.",
+                           "Entry signals use 15m candles; exits use 1h candles, with a 12x15m maximum-hold fallback.",
+                           "OHLCV stop handling is conservative: a stop touched in a 15m candle is assumed before a scheduled 1h-close exit at that same candle boundary.",
                            "A 70/30 split is a preliminary holdout, not a fully nested walk-forward test."],
             "execution":"backtest_only_no_orders_sent",
             "generated_at":datetime.now(timezone.utc).isoformat(),
