@@ -44,6 +44,26 @@ def _stats(trades: list[dict[str, Any]], initial_equity: float = 500.0) -> dict[
     }
 
 
+def _factor_breakdown(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for trade in trades:
+        factors = trade.get("signal_factors") or {}
+        if not isinstance(factors, dict):
+            continue
+        for name, value in factors.items():
+            key = f"{name}={value}"
+            result.setdefault(key, []).append(trade)
+    return {
+        key: {
+            "trades": len(items),
+            "wins": sum(1 for t in items if float(t.get("net_pnl_usdt", 0.0)) > 0),
+            "net_pnl_usdt": round(sum(float(t.get("net_pnl_usdt", 0.0)) for t in items), 4),
+            "average_net_pnl_usdt": round(sum(float(t.get("net_pnl_usdt", 0.0)) for t in items) / len(items), 4),
+        }
+        for key, items in sorted(result.items())
+    }
+
+
 def _trade_breakdown(trades: list[dict[str, Any]], key_fn) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for trade in trades:
@@ -137,6 +157,10 @@ def _finish(model: str, symbol: str, rows: list[list[float]], trades: list[dict[
             "oos_by_exit_reason": _trade_breakdown(oos, lambda t: t.get("exit_reason", "unknown")),
             "all_by_entry_month_utc": _trade_breakdown(trades, lambda t: datetime.fromtimestamp(t["entry_time_ms"] / 1000, timezone.utc).strftime("%Y-%m")),
             "oos_by_entry_month_utc": _trade_breakdown(oos, lambda t: datetime.fromtimestamp(t["entry_time_ms"] / 1000, timezone.utc).strftime("%Y-%m")),
+            "all_by_signal_score": _trade_breakdown(trades, lambda t: t.get("signal_score", "unknown")),
+            "oos_by_signal_score": _trade_breakdown(oos, lambda t: t.get("signal_score", "unknown")),
+            "all_by_signal_factor": _factor_breakdown(trades),
+            "oos_by_signal_factor": _factor_breakdown(oos),
         },
         "trades_detail": trades[-min(requested, 100):],
         "methodology": [
