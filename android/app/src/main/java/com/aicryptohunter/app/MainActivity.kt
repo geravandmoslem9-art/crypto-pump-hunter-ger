@@ -1158,8 +1158,8 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         .put("folds", 3).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
     val root = JSONObject(http("POST", "$clean/api/backtest/strategy-lab", request))
     val result = mutableListOf<String>()
-    result += "آزمایشگاه چهار استراتژی فیوچرز LBank • $symbol"
-    result += "مقایسه منصفانه: هر چهار روش روی داده‌ها و سه بخش خارج از نمونه یکسان آزمایش شده‌اند."
+    result += "آزمایشگاه ۹ مدل فیوچرز LBank • $symbol"
+    result += "مقایسه منصفانه: هشت مدل قبلی و AI Hunter X9 روی داده‌ها و سه بخش خارج از نمونه یکسان آزمایش شده‌اند."
     val used = root.optJSONObject("strategies")?.optJSONObject("raschke_pullback")
         ?.optJSONObject("candles_used") ?: JSONObject()
     result += "داده‌ها: ${used.optInt("1m")} کندل ۱m • ${used.optInt("5m")} کندل ۵m • ${used.optInt("15m")} کندل ۱۵m"
@@ -1168,6 +1168,7 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         "raschke_pullback" to "پولبک EMA20 رشکه",
         "donchian_breakout" to "شکست کانال دانچیان",
         "elder_impulse" to "ایمپالس الدر",
+        "ai_hunter_x9" to "AI Hunter X9 • شکار نقدینگی چندعاملی",
     )
     for ((key, label) in variants) {
         val variant = root.optJSONObject("strategies")?.optJSONObject(key) ?: continue
@@ -1183,6 +1184,17 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         result += "معاملات خارج نمونه: ${stats.optInt("trades")} • نرخ برد: ${String.format(Locale.US, "%.2f", number(stats, "win_rate_percent"))}٪"
         result += "سود/زیان خالص: ${String.format(Locale.US, "%+.2f", number(stats, "net_pnl_usdt"))} USDT • PF: $pfText"
         result += "افت سرمایه: ${String.format(Locale.US, "%.2f", number(stats, "max_drawdown_percent"))}٪ • امید ریاضی: ${String.format(Locale.US, "%+.3f", number(stats, "expectancy_usdt"))} USDT"
+        if (key == "ai_hunter_x9") {
+            result += "حداقل امتیاز ورود: ۷ از ۱۰ • روند ۱۵m + RSI/MACD/حجم/VWAP در ۵m + شکار نقدینگی در ۱m"
+            val x9Trades = variant.optJSONArray("trades") ?: JSONArray()
+            if (x9Trades.length() > 0) {
+                val lastX9 = x9Trades.optJSONObject(x9Trades.length() - 1) ?: JSONObject()
+                val factors = lastX9.optJSONObject("x9_factors") ?: JSONObject()
+                result += "امتیاز آخرین سیگنال آزمایشی: ${lastX9.optInt("x9_score")} از ۱۰ • نوع شکار: ${factors.optString("liquidity_sweep", "نامشخص")}"
+            } else {
+                result += "در این نمونه هیچ سیگنال X9 با امتیاز کافی پیدا نشد؛ این یعنی عدم ورود، نه خطای سیستم."
+            }
+        }
         val folds = variant.optJSONArray("folds") ?: JSONArray()
         for (i in 0 until folds.length()) {
             val fold = folds.optJSONObject(i) ?: continue
@@ -1893,11 +1905,11 @@ private fun HunterScreen() {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF142238))) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("استراتژی چندتایم‌فریمی فیوچرز", color = Color(0xFF2DD4BF), fontWeight = FontWeight.Bold)
-                    Text("۱۵ دقیقه: جهت روند و ADX", color = Color.White)
-                    Text("۵ دقیقه: پولبک و بازپس‌گیری EMA20", color = Color.White)
-                    Text("۱ دقیقه: شکست سه کندل و ورود در بازشدن کندل بعدی", color = Color.White)
-                    Text("ریسک اسمی: ۱۵ USDT • سه مرحلهٔ خارج از نمونه • کارمزد و لغزش لحاظ می‌شود",
+                    Text("AI Hunter X9 • موتور چندعاملی فیوچرز", color = Color(0xFF2DD4BF), fontWeight = FontWeight.Bold)
+                    Text("۱۵ دقیقه: تشخیص روند و قدرت ADX", color = Color.White)
+                    Text("۵ دقیقه: RSI، MACD، حجم نسبی و VWAP", color = Color.White)
+                    Text("۱ دقیقه: شکار نقدینگی، شکست جعلی و تأیید قیمت", color = Color.White)
+                    Text("حداقل امتیاز ورود ۷ از ۱۰ • ریسک اسمی: ۱۵ USDT • سه مرحله خارج از نمونه",
                         color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
                 }
             }
