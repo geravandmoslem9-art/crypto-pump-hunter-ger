@@ -175,12 +175,18 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100, req
     collected = {}
     # LBank's live V3 endpoint returned empty lists for a current endTime cursor.
     # startTime is documented as an inclusive ascending cursor and was verified live.
-    start_time = max(0, int(time.time() * 1000) - requested * interval_ms)
-    while len(collected) < requested:
+    now_ms = int(time.time() * 1000)
+    start_time = max(0, now_ms - requested * interval_ms)
+    max_pages = (requested + 999) // 1000 + 3
+    pages_fetched = 0
+    while len(collected) < requested and pages_fetched < max_pages:
         page_limit = min(1000, requested - len(collected))
+        # LBank's startTime-only response can overlap the previous page.
+        # Supplying both bounds creates a deterministic, non-overlapping window.
+        end_time = min(now_ms, start_time + page_limit * interval_ms)
         payload = {
             "category": category, "symbol": symbol, "interval": timeframe,
-            "limit": page_limit, "type": "market", "startTime": start_time,
+            "limit": page_limit, "type": "market", "startTime": start_time, "endTime": end_time,
         }
         headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
         raw = ""
@@ -246,15 +252,19 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100, req
         if not page:
             break
         page.sort(key=lambda candle: candle[0])
+        previous_count = len(collected)
         for candle in page:
             collected[candle[0]] = candle
 
         newest = max(c[0] for c in page)
         next_start = newest + interval_ms
         if next_start <= start_time:
-            raise RuntimeError(f"LBank startTime pagination did not move forward for {symbol} {timeframe}")
+            raise RuntimeError(f"LBank bounded candle pagination did not move forward for {symbol} {timeframe}")
         start_time = next_start
-        if len(page) < page_limit or len(collected) >= requested:
+        pages_fetched += 1
+        if len(collected) == previous_count:
+            raise RuntimeError(f"LBank candle pagination repeated a page for {symbol} {timeframe}")
+        if start_time >= now_ms or len(collected) >= requested:
             break
         await asyncio.sleep(0.12)
 
