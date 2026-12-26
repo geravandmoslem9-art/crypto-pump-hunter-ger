@@ -1315,6 +1315,19 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
 # Long-running leader-correlation backtests are launched separately from the polling request.
 REGIME_BACKTEST_JOBS = {}
 
+def _persist_regime_job(job):
+    if not job:
+        return
+    payload = {k:v for k,v in job.items() if k != "task"}
+    conn = _paper_db()
+    try:
+        conn.execute("INSERT INTO regime_backtest_jobs(job_id,status,payload,updated_at) VALUES(?,?,?,?) "
+                     "ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at",
+                     (str(job["job_id"]), str(job.get("status","unknown")), json.dumps(payload, ensure_ascii=False, default=str), datetime.now(timezone.utc).isoformat()))
+        conn.commit()
+    finally:
+        conn.close()
+
 def _set_regime_progress(job_id, stage, completed, total):
     if not job_id:
         return
@@ -1322,6 +1335,7 @@ def _set_regime_progress(job_id, stage, completed, total):
     if job is not None:
         job["progress"] = {"stage": stage, "completed": int(completed), "total": int(total),
                             "percent": round(int(completed) / max(1, int(total)) * 100)}
+        _persist_regime_job(job)
 
 async def _run_regime_backtest_job(job_id: str, request: MarketRegimeBacktestRequest):
     job = REGIME_BACKTEST_JOBS[job_id]
@@ -1337,6 +1351,7 @@ async def _run_regime_backtest_job(job_id: str, request: MarketRegimeBacktestReq
         job["status"] = "failed"
     finally:
         job["finished_at"] = datetime.now(timezone.utc).isoformat()
+        _persist_regime_job(job)
 
 @app.post("/api/backtest/market-regime/start")
 async def start_market_regime_backtest(request: MarketRegimeBacktestRequest):
@@ -1349,6 +1364,7 @@ async def start_market_regime_backtest(request: MarketRegimeBacktestRequest):
         "created_at": datetime.now(timezone.utc).isoformat(),
         "request": request.model_dump(),
     }
+    _persist_regime_job(REGIME_BACKTEST_JOBS[job_id])
     task = asyncio.create_task(_run_regime_backtest_job(job_id, request))
     REGIME_BACKTEST_JOBS[job_id]["task"] = task
     return {
@@ -1362,12 +1378,23 @@ async def start_market_regime_backtest(request: MarketRegimeBacktestRequest):
 async def market_regime_backtest_status(job_id: str):
     job = REGIME_BACKTEST_JOBS.get(job_id)
     if not job:
-        raise HTTPException(404, "Backtest job not found on this running instance")
+        conn = _paper_db()
+        try:
+            row = conn.execute("SELECT payload FROM regime_backtest_jobs WHERE job_id=?", (job_id,)).fetchone()
+        finally:
+            conn.close()
+        if row:
+            job = json.loads(row["payload"])
+            if job.get("status") in ("queued", "running"):
+                job["status"] = "interrupted"
+                job["error"] = {"type":"ProcessRestart", "message":"Service restarted before the backtest finished; stored progress is preserved."}
+        if not job:
+            raise HTTPException(404, "Backtest job not found")
     response = {k: v for k, v in job.items() if k not in ("task", "result")}
     response["execution"] = "backtest_only_no_orders_sent"
     if job.get("status") == "completed":
         response["result"] = job.get("result")
-    if job.get("status") == "failed":
+    if job.get("status") in ("failed", "interrupted"):
         response["error"] = job.get("error")
     return response
 
@@ -1587,6 +1614,15 @@ def _paper_db():
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_paper_trades_account ON paper_trades(account_id, updated_at)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS regime_backtest_jobs (
+            job_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_regime_jobs_updated ON regime_backtest_jobs(updated_at)")
     return conn
 
 
