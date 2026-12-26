@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
 from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
-from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour
+from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour, closed_candles
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -203,15 +203,17 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
                         float(row.get("high", row.get("h"))),
                         float(row.get("low", row.get("l"))),
                         float(row.get("close", row.get("c"))),
-                        float(row.get("qty", row.get("volume", row.get("amount", row.get("v", 0)))) or 0),
+                        float(row.get("qty", row.get("volume", row.get("v", 0))) or 0),
                     ]
+                    turnover = float(row.get("amount", values[4] * values[3]) or 0)
                 else:
                     timestamp = int(float(row[0]))
                     values = [float(v) for v in row[1:6]]
+                    turnover = values[4] * values[3] if len(row) < 7 else float(row[6])
                 if timestamp < 1_000_000_000_000:
                     timestamp *= 1000
                 if timestamp > 0 and len(values) == 5 and all(isfinite(v) for v in values):
-                    page.append([timestamp, *values])
+                    page.append([timestamp, *values, turnover])
             except (KeyError, TypeError, ValueError, IndexError):
                 continue
 
