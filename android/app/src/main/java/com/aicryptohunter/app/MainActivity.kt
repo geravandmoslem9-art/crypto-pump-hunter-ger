@@ -1146,6 +1146,59 @@ private fun paperPortfolioLines(context: Context): List<String> {
     return lines
 }
 
+
+private fun runMarketModelBacktestLines(baseUrl: String, rawSymbol: String, model: String): List<String> {
+    val clean = baseUrl.trim().trimEnd('/')
+    require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
+    val raw = rawSymbol.trim().uppercase(Locale.US)
+    require(raw.isNotBlank()) { "نماد ارز را وارد کن." }
+    val symbol = when (model) {
+        "futures" -> raw.replace(Regex("[^A-Z0-9]"), "").let { if (it.endsWith("USDT")) it else it + "USDT" }
+        "spot", "meme" -> raw.replace("/", "_").replace(Regex("[^A-Z0-9_]"), "")
+            .let { if (it.contains("_")) it else it.removeSuffix("USDT").trimEnd('_') + "_USDT" }
+        else -> throw IllegalArgumentException("مدل بک‌تست نامعتبر است.")
+    }
+    val limit = if (model == "futures") 1000 else if (model == "spot") 1000 else 500
+    val root = JSONObject(http("POST", "$clean/api/backtest/market-model",
+        JSONObject().put("model", model).put("symbol", symbol).put("limit", limit)
+            .put("risk_usdt", 10.0).put("fee_rate", 0.0006).put("slippage_rate", 0.0005)
+            .put("detail_limit", 50)))
+    check(root.optBoolean("ok", false)) { "پاسخ بک‌تست معتبر نیست." }
+    fun metrics(key: String): JSONObject = root.optJSONObject(key) ?: JSONObject()
+    fun fmtStats(label: String, x: JSONObject): List<String> {
+        val pf = if (x.isNull("profit_factor")) "نامشخص" else x.opt("profit_factor").toString()
+        return listOf(
+            "📊 $label",
+            "تعداد معاملات: ${x.optInt("trades")} • برد: ${x.optInt("wins")} • باخت: ${x.optInt("losses")}",
+            "درصد برد: ${x.optDouble("win_rate_percent")}٪",
+            "سود/زیان خالص: ${usd(number(x, "net_pnl_usdt"))}",
+            "Profit Factor: $pf • حداکثر افت سرمایه: ${x.optDouble("max_drawdown_percent")}٪",
+            "میانگین خالص هر معامله: ${usd(number(x, "average_net_pnl_usdt"))}"
+        )
+    }
+    val history = root.optJSONObject("history") ?: JSONObject()
+    val costs = root.optJSONObject("costs") ?: JSONObject()
+    val result = mutableListOf<String>()
+    result += "بک‌تست تاریخی LBank • ${root.optString("model")} • $symbol"
+    result += "تعداد کندل معتبر: ${history.optInt("candles_received")} • شروع: ${history.optString("start_utc")} • پایان: ${history.optString("end_utc")}"
+    result += "ریسک هر معامله: ${usd(number(costs, "position_sizing").let { 10.0 })} • کارمزد هر سمت: 0.06٪ • لغزش هر سمت: 0.05٪"
+    result += fmtStats("کل دوره", metrics("full_sample"))
+    result += fmtStats("آزمون خارج از نمونه (۳۰٪ پایانی)", metrics("out_of_sample"))
+    result += "⚠️ این خروجی شبیه‌سازی تاریخی است؛ تضمین سود یا پیش‌بینی آینده نیست."
+    result += "جزئیات معاملات (آخرین معاملات)"
+    val trades = root.optJSONArray("trades_detail") ?: JSONArray()
+    for (i in 0 until trades.length()) {
+        val t = trades.optJSONObject(i) ?: continue
+        result += "${t.optString("side")} • ورود ${fmt(number(t, "entry"))} • خروج ${fmt(number(t, "exit"))}\nحدضرر ${fmt(number(t, "stop_loss"))} • هدف ${fmt(number(t, "take_profit"))}\nنتیجه: ${usd(number(t, "net_pnl_usdt"))} • ${t.optString("exit_reason")} • ${t.optString("net_r_multiple")}R"
+    }
+    val method = root.optJSONArray("methodology") ?: JSONArray()
+    for (i in 0 until method.length()) result += "روش: ${method.optString(i)}"
+    val limitations = root.optJSONArray("limitations") ?: JSONArray()
+    for (i in 0 until limitations.length()) result += "محدودیت: ${limitations.optString(i)}"
+    result += "حالت اجرا: فقط بک‌تست تاریخی؛ هیچ سفارشی ارسال نشده است."
+    return result
+}
+
 private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String): List<String> {
     val clean = baseUrl.trim().trimEnd('/')
     require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
@@ -1610,7 +1663,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1621,7 +1674,7 @@ private fun HunterScreen() {
     var backtestSymbol by remember { mutableStateOf("BTC") }
     var backtestCategory by remember { mutableStateOf("linear") }
     var backtestTimeframe by remember { mutableStateOf("4h") }
-    var backtestLimit by remember { mutableIntStateOf(1000) }
+    var backtestLimit by remember { mutableIntStateOf(1000) }\n    var marketModel by remember { mutableStateOf("futures") }
     var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var backendUrl by remember { mutableStateOf(context.getSharedPreferences("backend_settings", Context.MODE_PRIVATE).getString("base_url", "https://crypto-hunter-api-production.up.railway.app") ?: "https://crypto-hunter-api-production.up.railway.app") }
@@ -1688,7 +1741,7 @@ private fun HunterScreen() {
                         8 -> dexLines()
                         10 -> paperPortfolioLines(context)
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
-                        15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)
+                        15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)\n                        16 -> runMarketModelBacktestLines(backendUrl, backtestSymbol, marketModel)
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -1741,8 +1794,8 @@ private fun HunterScreen() {
             }
         }
     }
-    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185))
-    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷")
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈")
     Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
@@ -1766,7 +1819,7 @@ private fun HunterScreen() {
                     val menuGroups = listOf(
                         "بازار و تحلیل" to listOf(0,1,9,14,13,11,10),
                         "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
-                        "صرافی و منابع داده" to listOf(7,8,12)
+                        "صرافی و منابع داده" to listOf(7,8,12),\n                        "آزمایش و ارزیابی" to listOf(16,15,11)
                     )
                     menuGroups.forEach { group ->
                         Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
@@ -1787,7 +1840,7 @@ private fun HunterScreen() {
                                         Column(Modifier.weight(1f)) {
                                             Text(tabs[i], color=if(tab==i) sectionColors[i] else Color(0xFFE2E8F0), fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Medium, fontSize=13.sp)
                                             Text(when(i) {
-                                                0 -> "سیگنال و قراردادهای دائمی"
+                                                0 -> "سیگنال و قراردادهای دائمی"\n                                                16 -> "آزمون سه موتور فیوچرز، اسپات و میم‌کوین"
                                                 1 -> "بازار نقدی و فرصت‌ها"
                                                 2,3,4,5 -> "رصد خبر و رویدادهای اثرگذار"
                                                 6 -> "جریان معاملات بزرگ"
@@ -1898,6 +1951,38 @@ private fun HunterScreen() {
             Text("دریافت مستقیم کندل‌های تاریخی از LBank • محاسبات روی گوشی • ریسک هر معامله ۱۰ دلار • بدون سفارش واقعی",
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
         }
+
+        if (tab == 16) {
+            OutlinedTextField(value = backtestSymbol, onValueChange = { backtestSymbol = it.uppercase(Locale.US) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
+                label = { Text("نماد ارز؛ BTC، ETH، SOL یا DOGE") })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = marketModel == "futures", onClick = { marketModel = "futures"; lines = emptyList() }, label = { Text("فیوچرز") })
+                FilterChip(selected = marketModel == "spot", onClick = { marketModel = "spot"; lines = emptyList() }, label = { Text("اسپات") })
+                FilterChip(selected = marketModel == "meme", onClick = { marketModel = "meme"; lines = emptyList() }, label = { Text("شکار میم‌کوین") })
+            }
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF142238)), shape = RoundedCornerShape(15.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("آزمایشگاه سه موتور هوشمند", color = Color(0xFF2DD4BF), fontWeight = FontWeight.Bold)
+                    Text(when(marketModel) {
+                        "futures" -> "BTCUSDT • تایم‌فریم‌های ۱، ۵ و ۱۵ دقیقه • لانگ و شورت"
+                        "spot" -> "BTC_USDT • روند ۴ ساعته و شکست ۱ ساعته • فقط خرید"
+                        else -> "DOGE_USDT • جهش حجم و قیمت در ۵ و ۱۵ دقیقه • فقط خرید"
+                    }, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    Text("ریسک فرضی ۱۰ دلار در هر معامله • کارمزد و لغزش قیمت لحاظ می‌شود • ۳۰٪ پایانی خارج از نمونه",
+                        color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Button(onClick = { lines = emptyList(); refresh() }, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text(if (busy) "در حال دریافت داده و اجرای بک‌تست..." else "اجرای بک‌تست واقعی")
+            }
+            Text("نتیجه از سرور Railway و داده تاریخی LBank دریافت می‌شود. هیچ سفارش واقعی ارسال نمی‌شود.",
+                Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary)
+        }
         if (tab == 15) {
             OutlinedTextField(value = backtestSymbol, onValueChange = { backtestSymbol = it.uppercase(Locale.US) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), singleLine = true,
@@ -1978,7 +2063,7 @@ private fun HunterScreen() {
                         7 -> "فهرست بازارهای اسپات و قراردادهای دائمی LBank با قیمت و گردش."
                         8 -> "پروفایل توکن‌های تازه در DexScreener؛ بررسی قرارداد و نقدشوندگی ضروری است."
                         10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
-                        15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."
+                        15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."\n                        16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
@@ -2008,8 +2093,8 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,9,14,10,11,13,15).forEach { i ->
-                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else tabs[i],maxLines=1)})
+            listOf(0,1,9,14,10,11,13,15,16).forEach { i ->
+                NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else if(i==16) "بک‌تست AI" else tabs[i],maxLines=1)})
             }
         }
     }
