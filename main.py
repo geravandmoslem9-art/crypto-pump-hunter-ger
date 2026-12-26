@@ -640,7 +640,7 @@ async def backtest_strategy_lab(request: ScalpWalkForwardRequest):
             },
             "new_model_details": {
                 "name": "AI Hunter X9",
-                "minimum_directional_score": 7,
+                "minimum_directional_score": 8,
                 "maximum_directional_score": 10,
                 "factors": ["15m trend", "ADX strength", "5m RSI", "MACD histogram slope",
                             "relative volume", "VWAP position", "1m liquidity sweep",
