@@ -8,6 +8,11 @@ import uuid
 import time
 from math import isfinite
 import html
+
+try:
+    import argostranslate.translate as argos_translate
+except Exception:
+    argos_translate = None
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
@@ -1834,6 +1839,16 @@ def _translation_chunks(value, max_chars=2400):
     return chunks
 
 
+async def _translate_with_local_argos(value):
+    """Translate locally with the bundled Argos English-to-Persian model."""
+    if argos_translate is None:
+        return ""
+    try:
+        return str(await asyncio.to_thread(argos_translate.translate, value, "en", "fa") or "").strip()
+    except Exception:
+        return ""
+
+
 async def _translate_news_text_fa(value, session):
     text_value = _clean_news_text(value)
     if not text_value:
@@ -1878,6 +1893,11 @@ async def _translate_news_text_fa(value, session):
         now = time.time()
         if cached and now - cached[0] < NEWS_TRANSLATION_CACHE_TTL:
             return cached[1]
+        # Prefer the bundled offline model: no external quota, proxy or provider dependency.
+        local_translation = await _translate_with_local_argos(chunk)
+        if translation_quality(chunk, local_translation):
+            NEWS_TRANSLATION_CACHE[chunk] = (now, local_translation)
+            return local_translation
         url = "https://translate.googleapis.com/translate_a/single"
         translated = ""
         try:
@@ -1959,102 +1979,6 @@ async def _translate_news_items(items):
         return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 5}) for index, item in enumerate(items)))
 
 
-
-@app.get("/api/translation/diagnostics")
-async def translation_diagnostics():
-    """Temporary, non-secret connectivity probe for the two public Persian translation providers."""
-    sample = "Bitcoin rose sharply after the market received positive news."
-    results = []
-    timeout = aiohttp.ClientTimeout(total=12, connect=5)
-    async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-        # Google public translation endpoint
-        started = time.monotonic()
-        try:
-            async with session.get(
-                "https://translate.googleapis.com/translate_a/single",
-                params={"client": "gtx", "sl": "en", "tl": "fa", "dt": "t", "q": sample},
-                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-            ) as response:
-                raw = await response.text()
-                translated = ""
-                try:
-                    payload = json.loads(raw)
-                    translated = "".join(str(part[0]) for part in (payload[0] or [])
-                                          if isinstance(part, list) and part and part[0]).strip()
-                except Exception:
-                    pass
-                results.append({"provider": "google", "http_status": response.status,
-                                "persian_chars": len(re.findall(r"[\\u0600-\\u06FF]", translated)),
-                                "translation_sample": translated[:180], "body_sample": raw[:180],
-                                "elapsed_ms": round((time.monotonic()-started)*1000)})
-        except Exception as err:
-            results.append({"provider": "google", "error_type": type(err).__name__,
-                            "error": str(err)[:220], "elapsed_ms": round((time.monotonic()-started)*1000)})
-        # MyMemory public translation endpoint
-        started = time.monotonic()
-        try:
-            async with session.get(
-                "https://api.mymemory.translated.net/get",
-                params={"q": sample, "langpair": "en|fa"},
-                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-            ) as response:
-                raw = await response.text()
-                translated = ""
-                try:
-                    payload = json.loads(raw)
-                    translated = html.unescape(str((payload.get("responseData") or {}).get("translatedText") or ""))
-                except Exception:
-                    pass
-                results.append({"provider": "mymemory", "http_status": response.status,
-                                "persian_chars": len(re.findall(r"[\\u0600-\\u06FF]", translated)),
-                                "translation_sample": translated[:180], "body_sample": raw[:180],
-                                "elapsed_ms": round((time.monotonic()-started)*1000)})
-        except Exception as err:
-            results.append({"provider": "mymemory", "error_type": type(err).__name__,
-                            "error": str(err)[:220], "elapsed_ms": round((time.monotonic()-started)*1000)})
-    return {"ok": any(x.get("persian_chars", 0) >= 3 for x in results),
-            "providers": results, "generated_at": datetime.now(timezone.utc).isoformat()}
-
-
-@app.get("/api/translation/mirror-diagnostics")
-async def translation_mirror_diagnostics():
-    """Probe public LibreTranslate mirrors from the app runtime without exposing credentials."""
-    sample = "Bitcoin rose sharply after the market received positive news."
-    mirrors = [
-        "https://translate.fedilab.app/translate",
-        "https://translate.cutie.dating/translate",
-        "https://translate.argosopentech.com/translate",
-        "https://trans.zillyhuhn.com/translate",
-        "https://translate.mentality.rip/translate",
-        "https://translate.api.skitzen.com/translate",
-    ]
-    timeout = aiohttp.ClientTimeout(total=15, connect=5)
-    async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-        async def probe(url):
-            started = time.monotonic()
-            try:
-                async with session.post(
-                    url,
-                    json={"q": sample, "source": "en", "target": "fa", "format": "text"},
-                    headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-                ) as response:
-                    raw = await response.text()
-                    translated = ""
-                    try:
-                        payload = json.loads(raw)
-                        translated = str(payload.get("translatedText") or payload.get("translation") or "")
-                    except Exception:
-                        pass
-                    return {"url": url, "http_status": response.status,
-                            "persian_chars": len(re.findall(r"[\\u0600-\\u06FF]", translated)),
-                            "translation_sample": translated[:180], "body_sample": raw[:160],
-                            "elapsed_ms": round((time.monotonic()-started)*1000)}
-            except Exception as err:
-                return {"url": url, "error_type": type(err).__name__,
-                        "error": str(err)[:200], "elapsed_ms": round((time.monotonic()-started)*1000)}
-        results = await asyncio.gather(*(probe(url) for url in mirrors))
-    return {"ok": any(x.get("persian_chars", 0) >= 3 for x in results),
-            "providers": results, "generated_at": datetime.now(timezone.utc).isoformat()}
 
 def _parse_news_time(value):
     if not value:
