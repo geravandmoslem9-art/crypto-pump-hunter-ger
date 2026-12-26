@@ -569,7 +569,7 @@ async def analyze_market_model(request: MarketModelRequest):
                     raise HTTPException(400, "spot/meme symbol must use BASE_QUOTE format, e.g. btc_usdt")
                 if model == "spot":
                     one = await fetch_lbank_ohlcv(session, symbol, "spot", "1h", limit=500)
-                    four = aggregate_four_hour(one)
+                    four = aggregate_four_hour(one, now_ms=int(time.time() * 1000))
                     report = analyze_spot(one, four, raw_symbol.upper())
                 else:
                     five, fifteen = await asyncio.gather(
