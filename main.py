@@ -638,8 +638,8 @@ async def backtest_market_model(request: MarketModelBacktestRequest):
         symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
         category = "linear"
     else:
-        if not 500 <= request.limit <= 1000:
-            raise HTTPException(400, "spot/meme limit must be between 500 and 1000")
+        if not 500 <= request.limit <= 5000:
+            raise HTTPException(400, "spot/meme limit must be between 500 and 5000")
         if "_" in raw_symbol:
             symbol = raw_symbol.lower()
         elif "/" in raw_symbol:
@@ -653,8 +653,8 @@ async def backtest_market_model(request: MarketModelBacktestRequest):
             if model == "futures":
                 one, five, fifteen = await asyncio.gather(
                     fetch_lbank_ohlcv(session, symbol, category, "1m", request.limit),
-                    fetch_lbank_ohlcv(session, symbol, category, "5m", min(1000, max(500, request.limit // 3))),
-                    fetch_lbank_ohlcv(session, symbol, category, "15m", min(500, max(300, request.limit // 10))),
+                    fetch_lbank_ohlcv(session, symbol, category, "5m", request.limit),
+                    fetch_lbank_ohlcv(session, symbol, category, "15m", request.limit),
                 )
                 now_ms = int(time.time() * 1000)
                 one = closed_candles(one, 60_000, now_ms)
@@ -670,7 +670,7 @@ async def backtest_market_model(request: MarketModelBacktestRequest):
             else:
                 five, fifteen = await asyncio.gather(
                     fetch_lbank_ohlcv(session, symbol, category, "5m", request.limit),
-                    fetch_lbank_ohlcv(session, symbol, category, "15m", min(500, max(300, request.limit // 3))),
+                    fetch_lbank_ohlcv(session, symbol, category, "15m", request.limit),
                 )
                 now_ms = int(time.time() * 1000)
                 five = closed_candles(five, 300_000, now_ms)
