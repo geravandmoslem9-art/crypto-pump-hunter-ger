@@ -1185,7 +1185,7 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         result += "سود/زیان خالص: ${String.format(Locale.US, "%+.2f", number(stats, "net_pnl_usdt"))} USDT • PF: $pfText"
         result += "افت سرمایه: ${String.format(Locale.US, "%.2f", number(stats, "max_drawdown_percent"))}٪ • امید ریاضی: ${String.format(Locale.US, "%+.3f", number(stats, "expectancy_usdt"))} USDT"
         if (key == "ai_hunter_x9") {
-            result += "حداقل امتیاز ورود: ۷ از ۱۰ • روند ۱۵m + RSI/MACD/حجم/VWAP در ۵m + شکار نقدینگی در ۱m"
+            result += "حداقل امتیاز ورود: ۸ از ۱۰ • روند ۱۵m + RSI/MACD/حجم/VWAP در ۵m + شکار نقدینگی در ۱m"
             val x9Trades = variant.optJSONArray("trades") ?: JSONArray()
             if (x9Trades.length() > 0) {
                 val lastX9 = x9Trades.optJSONObject(x9Trades.length() - 1) ?: JSONObject()
@@ -1909,7 +1909,7 @@ private fun HunterScreen() {
                     Text("۱۵ دقیقه: تشخیص روند و قدرت ADX", color = Color.White)
                     Text("۵ دقیقه: RSI، MACD، حجم نسبی و VWAP", color = Color.White)
                     Text("۱ دقیقه: شکار نقدینگی، شکست جعلی و تأیید قیمت", color = Color.White)
-                    Text("حداقل امتیاز ورود ۷ از ۱۰ • ریسک اسمی: ۱۵ USDT • سه مرحله خارج از نمونه",
+                    Text("حداقل امتیاز ورود ۸ از ۱۰ • ریسک اسمی: ۱۵ USDT • سه مرحله خارج از نمونه",
                         color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
                 }
             }
