@@ -26,7 +26,7 @@ from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "lbank-v3-scan-cache-performance-v1-2026-12-25"
+BUILD_MARKER = "ai-hunter-x9-multifactor-liquidity-sweep-v1-2026-12-26"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
@@ -602,7 +602,7 @@ async def backtest_scalp_walk_forward(request: ScalpWalkForwardRequest):
 
 @app.post("/api/backtest/strategy-lab")
 async def backtest_strategy_lab(request: ScalpWalkForwardRequest):
-    """Compare four literature-inspired LBank futures strategies; no orders."""
+    """Compare eight established variants with the new AI Hunter X9 model; paper only."""
     category = request.category.lower().strip()
     if category != "linear":
         raise HTTPException(400, "strategy lab is futures-only (linear)")
@@ -635,8 +635,18 @@ async def backtest_strategy_lab(request: ScalpWalkForwardRequest):
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "timeframe_roles": {
                 "15m": "trend and momentum regime",
-                "5m": "strategy-specific pullback, Force Index or Donchian setup",
-                "1m": "confirmation trigger; entry at next candle open",
+                "5m": "strategy-specific setup; X9 adds RSI, MACD, relative volume and VWAP",
+                "1m": "confirmation trigger and liquidity-sweep detection; entry at next candle open",
+            },
+            "new_model_details": {
+                "name": "AI Hunter X9",
+                "minimum_directional_score": 7,
+                "maximum_directional_score": 10,
+                "factors": ["15m trend", "ADX strength", "5m RSI", "MACD histogram slope",
+                            "relative volume", "VWAP position", "1m liquidity sweep",
+                            "1m price confirmation"],
+                "news_sentiment": "not used in historical backtest; no timestamp-aligned archive is currently available",
+                "execution": "paper_only_no_orders_sent",
             },
         })
         return report
