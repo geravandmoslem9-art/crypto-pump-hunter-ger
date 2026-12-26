@@ -56,9 +56,9 @@ def run_scalp_backtest(
     candles_15m: list[list[float]], *, symbol: str,
     risk_usdt: float = 15.0, fee_rate: float = 0.0006,
     slippage_rate: float = 0.0005, start_time_ms: int | None = None,
-    strategy_mode: str = "raschke_pullback",
+    strategy_mode: str = "raschke_pullback", reverse_signals: bool = False,
 ) -> dict[str, Any]:
-    """Run one fixed, named 15m/5m/1m strategy variant; paper only."""
+    """Run one fixed 15m/5m/1m strategy; optionally invert only its entry direction."""
     if not isfinite(risk_usdt) or not 0 < risk_usdt <= 15:
         raise ValueError("risk_usdt must be greater than 0 and no more than 15 USDT")
     if (not isfinite(fee_rate) or not isfinite(slippage_rate)
@@ -199,6 +199,10 @@ def run_scalp_backtest(
         if direction is None:
             i += 1
             continue
+        # Contrarian experiment: keep every original setup/filter unchanged,
+        # but take the opposite side at the next candle open.
+        if reverse_signals:
+            direction = "SHORT" if direction == "LONG" else "LONG"
 
         entry_bar = one[i + 1]
         entry = float(entry_bar[1])
@@ -292,6 +296,7 @@ def run_scalp_backtest(
             "r_multiple": net / risk_usdt, "exit_reason": exit_reason,
             "trend_15m": "bullish" if trend_long else "bearish",
             "strategy_mode": strategy_mode,
+            "direction_mode": "reversed" if reverse_signals else "original",
             "pullback_5m": (
                 "donchian_20_breakout" if strategy_mode == "donchian_breakout"
                 or (strategy_mode == "adaptive_hybrid" and adx15 >= 24)
@@ -309,6 +314,7 @@ def run_scalp_backtest(
     stats = summarize_trades(trades, initial_equity=500.0)
     return {
         "symbol": symbol, "strategy_mode": strategy_mode,
+        "direction_mode": "reversed" if reverse_signals else "original",
         "strategy": {
             "raschke_pullback": "15m trend/ADX + 5m EMA20 first pullback/reclaim + 1m breakout",
             "donchian_breakout": "15m trend/ADX>=20 + 5m 20-bar Donchian breakout with volume>=1.5x + 1m confirmation",
@@ -335,6 +341,7 @@ def run_scalp_walk_forward(
     candles_15m: list[list[float]], *, symbol: str, risk_usdt: float = 15.0,
     fee_rate: float = 0.0006, slippage_rate: float = 0.0005,
     folds: int = 3, strategy_mode: str = "raschke_pullback",
+    reverse_signals: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(folds, int) or not 2 <= folds <= 5:
         raise ValueError("folds must be between 2 and 5")
@@ -356,6 +363,7 @@ def run_scalp_walk_forward(
             one_prefix, five_prefix, fifteen_prefix, symbol=symbol,
             risk_usdt=risk_usdt, fee_rate=fee_rate, slippage_rate=slippage_rate,
             start_time_ms=start_ts, strategy_mode=strategy_mode,
+            reverse_signals=reverse_signals,
         )
         oos = [t for t in report["trades"] if start_ts <= int(t["signal_time_ms"]) <= prefix_end]
         stats = summarize_trades(oos, initial_equity=500.0)
@@ -368,6 +376,7 @@ def run_scalp_walk_forward(
         all_trades.extend(oos)
     return {
         "symbol": symbol, "strategy_mode": strategy_mode,
+        "direction_mode": "reversed" if reverse_signals else "original",
         "timeframes": ["15m", "5m", "1m"],
         "candles_used": {"1m": len(one), "5m": len(candles_5m), "15m": len(candles_15m)},
         "folds": reports, "out_of_sample": summarize_trades(all_trades, initial_equity=500.0),
@@ -389,28 +398,33 @@ def run_strategy_lab_walk_forward(
     candles_15m: list[list[float]], *, symbol: str, risk_usdt: float = 15.0,
     fee_rate: float = 0.0006, slippage_rate: float = 0.0005, folds: int = 3,
 ) -> dict[str, Any]:
-    """Compare four fixed literature-inspired strategies on identical OOS folds."""
+    """Compare four original strategies and their strict direction-inverted counterparts."""
     modes = ("adaptive_hybrid", "raschke_pullback", "donchian_breakout", "elder_impulse")
     results = {}
     for mode in modes:
-        results[mode] = run_scalp_walk_forward(
-            candles_1m, candles_5m, candles_15m, symbol=symbol,
-            risk_usdt=risk_usdt, fee_rate=fee_rate,
-            slippage_rate=slippage_rate, folds=folds, strategy_mode=mode,
-        )
+        for reversed_mode in (False, True):
+            key = f"reverse_{mode}" if reversed_mode else mode
+            results[key] = run_scalp_walk_forward(
+                candles_1m, candles_5m, candles_15m, symbol=symbol,
+                risk_usdt=risk_usdt, fee_rate=fee_rate,
+                slippage_rate=slippage_rate, folds=folds, strategy_mode=mode,
+                reverse_signals=reversed_mode,
+            )
     def rank_key(mode: str):
         stats = results[mode]["out_of_sample"]
         pf = stats.get("profit_factor")
         pf_value = float(pf) if isinstance(pf, (int, float)) else 0.0
         return pf_value, float(stats.get("net_pnl_usdt", 0.0))
-    ranked = sorted(modes, key=rank_key, reverse=True)
+    ranked = sorted(results, key=rank_key, reverse=True)
     return {
         "symbol": symbol,
-        "method": "Four fixed literature-inspired variants compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
+        "method": "Four fixed strategies and four strict direction-inverted counterparts compared on identical sequential out-of-sample folds; fees and slippage included; no parameter search.",
         "risk_usdt_per_trade": risk_usdt,
         "cost_assumptions": {"fee_rate_per_side": fee_rate, "slippage_rate_per_side": slippage_rate},
         "strategies": results,
         "ranking_by_oos_profit_factor_then_net_pnl": ranked,
+        "original_modes": list(modes),
+        "reversed_modes": [f"reverse_{mode}" for mode in modes],
         "execution": "paper_only_no_orders_sent",
         "selection_policy": "No strategy is promoted unless OOS net PnL > 0, profit factor > 1.15, max drawdown < 10%, and at least 50 OOS trades across the test set. This is a research gate, not a guarantee.",
     }
