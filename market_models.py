@@ -89,6 +89,29 @@ def analyze_futures(candles_1m: list[list[float]], candles_5m: list[list[float]]
             "execution":"analysis_only_no_orders_sent"}
 
 
+def aggregate_four_hour(candles_1h: list[list[float]]) -> list[list[float]]:
+    """Build only fully closed 4h bars from hourly candles; reject gaps/incomplete buckets."""
+    hourly = _clean(candles_1h, minimum=60)
+    buckets: dict[int, list[list[float]]] = {}
+    for row in hourly:
+        bucket = int(row[0] // 14_400_000) * 14_400_000
+        buckets.setdefault(bucket, []).append(row)
+    result = []
+    for bucket, rows in sorted(buckets.items()):
+        rows = sorted(rows, key=lambda x: x[0])
+        if len(rows) != 4:
+            continue
+        if any(int(rows[i][0]) - int(rows[i-1][0]) != 3_600_000 for i in range(1, 4)):
+            continue
+        if int(rows[0][0]) != bucket:
+            continue
+        result.append([bucket, rows[0][1], max(x[2] for x in rows),
+                       min(x[3] for x in rows), rows[-1][4], sum(x[5] for x in rows)])
+    if len(result) < 60:
+        raise ValueError("at least 60 fully closed 4h candles are required after hourly aggregation")
+    return result
+
+
 def analyze_spot(candles_1h: list[list[float]], candles_4h: list[list[float]], symbol: str) -> dict[str, Any]:
     one, four = _clean(candles_1h), _clean(candles_4h)
     c1, c4 = [r[4] for r in one], [r[4] for r in four]
