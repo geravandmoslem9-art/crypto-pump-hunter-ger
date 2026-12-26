@@ -1050,7 +1050,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
     if not 0.2 <= request.correlation_threshold <= 0.95:
         raise HTTPException(400, "correlation_threshold must be between 0.2 and 0.95")
     try:
-        timeout = aiohttp.ClientTimeout(total=240)
+        timeout = aiohttp.ClientTimeout(total=900)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             now_ms = int(time.time() * 1000)
             limit = request.days * 24 * 4
@@ -1182,6 +1182,56 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
         raise
     except Exception as err:
         raise HTTPException(502, "Market-regime historical replay unavailable: " + type(err).__name__ + ": " + str(err)[:200])
+
+
+# Long-running leader-correlation backtests are launched separately from the polling request.
+REGIME_BACKTEST_JOBS = {}
+
+async def _run_regime_backtest_job(job_id: str, request: MarketRegimeBacktestRequest):
+    job = REGIME_BACKTEST_JOBS[job_id]
+    job["status"] = "running"
+    job["started_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        result = await backtest_market_regime(request)
+        job["result"] = result
+        job["status"] = "completed"
+    except Exception as err:
+        job["error"] = {"type": type(err).__name__, "message": str(err)[:500]}
+        job["status"] = "failed"
+    finally:
+        job["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+@app.post("/api/backtest/market-regime/start")
+async def start_market_regime_backtest(request: MarketRegimeBacktestRequest):
+    if not 5 <= request.scan_limit <= 20 or not 20 <= request.days <= 30:
+        raise HTTPException(400, "scan_limit must be 5..20 and days must be 20..30")
+    job_id = str(uuid.uuid4())
+    REGIME_BACKTEST_JOBS[job_id] = {
+        "job_id": job_id, "status": "queued",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "request": request.model_dump(),
+    }
+    task = asyncio.create_task(_run_regime_backtest_job(job_id, request))
+    REGIME_BACKTEST_JOBS[job_id]["task"] = task
+    return {
+        "job_id": job_id, "status": "queued",
+        "status_url": f"/api/backtest/market-regime/status/{job_id}",
+        "message": "Backtest started in background; poll status_url until completed or failed.",
+        "execution": "backtest_only_no_orders_sent",
+    }
+
+@app.get("/api/backtest/market-regime/status/{job_id}")
+async def market_regime_backtest_status(job_id: str):
+    job = REGIME_BACKTEST_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Backtest job not found on this running instance")
+    response = {k: v for k, v in job.items() if k not in ("task", "result")}
+    response["execution"] = "backtest_only_no_orders_sent"
+    if job.get("status") == "completed":
+        response["result"] = job.get("result")
+    if job.get("status") == "failed":
+        response["error"] = job.get("error")
+    return response
 
 
 class ScalpWalkForwardRequest(BaseModel):
