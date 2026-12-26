@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
 from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
+from market_models import analyze_futures, analyze_spot, analyze_meme_surge
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -402,6 +403,7 @@ async def root():
             "signals": "/api/signals",
             "flow_scan": "/api/flow/scan",
             "opportunities": "/api/opportunities",
+            "market_models": "/api/models/analyze",
             "api_docs": "/docs",
         },
     }
@@ -539,6 +541,61 @@ async def backtest_strategy(request: StrategyBacktestRequest):
         raise HTTPException(502, f"LBank strategy history unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
+
+
+class MarketModelRequest(BaseModel):
+    symbol: str
+    model: str
+    turnover_usdt: float | None = None
+
+
+@app.post("/api/models/analyze")
+async def analyze_market_model(request: MarketModelRequest):
+    """Run one of three independent market-specific signal models; analysis only."""
+    model = request.model.strip().lower()
+    raw_symbol = request.symbol.strip()
+    if not raw_symbol or len(raw_symbol) > 40 or not re.fullmatch(r"[A-Za-z0-9_:/-]+", raw_symbol):
+        raise HTTPException(400, "invalid symbol")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            if model == "futures":
+                symbol = re.sub(r"[^A-Za-z0-9]", "", raw_symbol).upper()
+                one, five, fifteen = await asyncio.gather(
+                    fetch_lbank_ohlcv(session, symbol, "linear", "1m", limit=500),
+                    fetch_lbank_ohlcv(session, symbol, "linear", "5m", limit=300),
+                    fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=200),
+                )
+                report = analyze_futures(one, five, fifteen, symbol)
+            elif model in {"spot", "meme"}:
+                if "_" in raw_symbol:
+                    symbol = raw_symbol.lower()
+                elif "/" in raw_symbol:
+                    symbol = raw_symbol.replace("/", "_").lower()
+                else:
+                    raise HTTPException(400, "spot/meme symbol must use BASE_QUOTE format, e.g. btc_usdt")
+                if model == "spot":
+                    one, four = await asyncio.gather(
+                        fetch_lbank_ohlcv(session, symbol, "spot", "1h", limit=300),
+                        fetch_lbank_ohlcv(session, symbol, "spot", "4h", limit=200),
+                    )
+                    report = analyze_spot(one, four, raw_symbol.upper())
+                else:
+                    five, fifteen = await asyncio.gather(
+                        fetch_lbank_ohlcv(session, symbol, "spot", "5m", limit=300),
+                        fetch_lbank_ohlcv(session, symbol, "spot", "15m", limit=200),
+                    )
+                    report = analyze_meme_surge(five, fifteen, raw_symbol.upper(), request.turnover_usdt)
+            else:
+                raise HTTPException(400, "model must be futures, spot or meme")
+        report.update({"exchange":"LBank","generated_at":datetime.now(timezone.utc).isoformat(),
+                       "execution":"analysis_only_no_orders_sent"})
+        return report
+    except HTTPException:
+        raise
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"LBank model data unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
 class ScalpWalkForwardRequest(BaseModel):
