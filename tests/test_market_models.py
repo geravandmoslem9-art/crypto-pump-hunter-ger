@@ -1,5 +1,5 @@
 import unittest
-from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour
+from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour, closed_candles
 
 
 def candles(count, interval, drift=0.01, volume=1000.0):
@@ -44,6 +44,12 @@ class IndependentMarketModelTests(unittest.TestCase):
         self.assertTrue(all(int(row[0]) % 14400000 == 0 for row in aggregated))
         self.assertTrue(all(int(aggregated[i][0])-int(aggregated[i-1][0]) == 14400000
                             for i in range(1, len(aggregated))))
+
+    def test_closed_candles_drops_current_partial_bar(self):
+        rows = candles(4, 60000)
+        kept = closed_candles(rows, 60000, now_ms=int(rows[-1][0] + 30000))
+        self.assertEqual(len(kept), 3)
+        self.assertTrue(all(int(row[0]) + 60000 <= rows[-1][0] + 30000 for row in kept))
 
     def test_insufficient_data_is_rejected(self):
         with self.assertRaises(ValueError):
