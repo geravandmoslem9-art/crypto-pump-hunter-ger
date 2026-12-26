@@ -1000,6 +1000,190 @@ async def backtest_market_model(request: MarketModelBacktestRequest):
         raise HTTPException(502, f"LBank market-model backtest unavailable: {type(err).__name__}: {str(err)[:180]}")
 
 
+class MarketRegimeBacktestRequest(BaseModel):
+    scan_limit: int = 15
+    days: int = 30
+    risk_usdt: float = 2.5
+    fee_rate: float = 0.0006
+    slippage_rate: float = 0.0005
+    correlation_threshold: float = 0.55
+
+
+def _regime_stats(trades):
+    if not trades:
+        return {"trades": 0, "wins": 0, "losses": 0, "win_rate_percent": 0.0,
+                "net_pnl_usdt": 0.0, "gross_pnl_usdt": 0.0, "costs_usdt": 0.0,
+                "profit_factor": 0.0, "max_drawdown_percent": 0.0}
+    wins = [t for t in trades if t["net_pnl_usdt"] > 0]
+    losses = [t for t in trades if t["net_pnl_usdt"] <= 0]
+    gross_profit = sum(t["net_pnl_usdt"] for t in wins)
+    gross_loss = abs(sum(t["net_pnl_usdt"] for t in losses))
+    equity, peak, max_dd = 500.0, 500.0, 0.0
+    for trade in trades:
+        equity += trade["net_pnl_usdt"]
+        peak = max(peak, equity)
+        if peak > 0:
+            max_dd = max(max_dd, (peak - equity) / peak * 100)
+    return {
+        "trades": len(trades), "wins": len(wins), "losses": len(losses),
+        "win_rate_percent": round(len(wins) / len(trades) * 100, 2),
+        "net_pnl_usdt": round(sum(t["net_pnl_usdt"] for t in trades), 4),
+        "gross_pnl_usdt": round(sum(t["gross_pnl_usdt"] for t in trades), 4),
+        "costs_usdt": round(sum(t["costs_usdt"] for t in trades), 4),
+        "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
+        "max_drawdown_percent": round(max_dd, 3),
+        "return_percent_on_500": round(sum(t["net_pnl_usdt"] for t in trades) / 500 * 100, 3),
+    }
+
+
+@app.post("/api/backtest/market-regime")
+async def backtest_market_regime(request: MarketRegimeBacktestRequest):
+    """Thirty-day multi-asset historical replay for the CMC leader-correlation strategy. No orders."""
+    if not 5 <= request.scan_limit <= 20:
+        raise HTTPException(400, "scan_limit must be between 5 and 20")
+    if not 20 <= request.days <= 30:
+        raise HTTPException(400, "days must be between 20 and 30")
+    if not 0 < request.risk_usdt <= 15:
+        raise HTTPException(400, "risk_usdt must be greater than 0 and no more than 15")
+    if not 0 <= request.fee_rate <= 0.01 or not 0 <= request.slippage_rate <= 0.01:
+        raise HTTPException(400, "fee_rate and slippage_rate must be between 0 and 0.01")
+    if not 0.2 <= request.correlation_threshold <= 0.95:
+        raise HTTPException(400, "correlation_threshold must be between 0.2 and 0.95")
+    try:
+        timeout = aiohttp.ClientTimeout(total=240)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            now_ms = int(time.time() * 1000)
+            limit = request.days * 24 * 4
+            async with session.get(
+                "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing",
+                params={"start":"1","limit":"100","sortBy":"market_cap","sortType":"desc",
+                        "convert":"USD","cryptoType":"all","tagType":"all","audited":"false"},
+                headers={"user-agent":"Mozilla/5.0","accept":"application/json"}
+            ) as response:
+                raw = await response.text()
+                if response.status != 200:
+                    raise RuntimeError("CoinMarketCap listing HTTP " + str(response.status))
+            cmc_rows = ((json.loads(raw).get("data") or {}).get("cryptoCurrencyList") or [])
+            if len(cmc_rows) < 90:
+                raise RuntimeError("CoinMarketCap top-100 response incomplete")
+            tickers = await fetch_market_tickers(session, "linear")
+            ticker_map = {r["symbol"].upper().replace("_",""): r for r in tickers}
+            leaders = ["BTCUSDT","ETHUSDT","SOLUSDT"]
+            universe, seen = [], set()
+            for item in cmc_rows:
+                base = str(item.get("symbol") or "").upper()
+                sym = base + "USDT"
+                if sym in leaders or sym in seen or sym not in ticker_map:
+                    continue
+                seen.add(sym)
+                universe.append({"symbol":sym,"rank":int(item.get("cmcRank") or 999),
+                                 "name":item.get("name") or base,
+                                 "turnover":float(ticker_map[sym].get("turnover24") or 0)})
+            universe.sort(key=lambda x:x["turnover"], reverse=True)
+            selected = universe[:request.scan_limit]
+            semaphore = asyncio.Semaphore(8)
+            async def get15(symbol):
+                async with semaphore:
+                    rows = await fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=limit)
+                return closed_candles(rows, 900000, now_ms)
+            leader_rows = await asyncio.gather(*(get15(s) for s in leaders))
+            candidate_rows = await asyncio.gather(*(get15(x["symbol"]) for x in selected), return_exceptions=True)
+        leader_maps = [_returns_by_time(x) for x in leader_rows]
+        shared_leader_times = sorted(set(leader_maps[0]).intersection(leader_maps[1],leader_maps[2]))
+        basket = {t:sum(m[t] for m in leader_maps)/3 for t in shared_leader_times}
+        basket_times = sorted(basket)
+        split_time = basket_times[int(len(basket_times)*0.70)] if len(basket_times)>20 else 0
+        all_trades, oos_trades, asset_reports, skipped = [], [], [], []
+        for asset, candles in zip(selected, candidate_rows):
+            if isinstance(candles, Exception) or len(candles) < 300:
+                skipped.append({"symbol":asset["symbol"],"reason":"insufficient historical candles"})
+                continue
+            returns = _returns_by_time(candles)
+            candle_by_ts = {int(c[0]):c for c in candles}
+            times = sorted(set(returns).intersection(basket))
+            trades_for_asset=[]
+            i=100
+            while i < len(times)-13:
+                ts=times[i]
+                history=times[max(0,i-96):i]
+                corr=_pearson_corr([(returns[t],basket[t]) for t in history])
+                if corr is None or corr < request.correlation_threshold:
+                    i+=1; continue
+                prev_ts=times[i-1]
+                prior=[candle_by_ts[t] for t in times[max(0,i-12):i] if t in candle_by_ts]
+                cur=candle_by_ts.get(ts)
+                nxt=candle_by_ts.get(times[i+1]) if i+1<len(times) else None
+                if cur is None or nxt is None or len(prior)<12:
+                    i+=1; continue
+                basket_mom=sum(basket.get(t,0) for t in times[max(0,i-4):i+1])
+                coin_mom=sum(returns.get(t,0) for t in times[max(0,i-3):i+1])
+                avg_vol=sum(float(c[5]) for c in prior[-20:])/min(20,len(prior))
+                vol_ratio=float(cur[5])/avg_vol if avg_vol>0 else 0
+                prior_high=max(float(c[2]) for c in prior[-12:])
+                prior_low=min(float(c[3]) for c in prior[-12:])
+                direction=None
+                if basket_mom>0.002 and coin_mom>0.001 and float(cur[4])>prior_high and vol_ratio>=1.5:
+                    direction="LONG"
+                elif basket_mom< -0.002 and coin_mom< -0.001 and float(cur[4])<prior_low and vol_ratio>=1.5:
+                    direction="SHORT"
+                if not direction:
+                    i+=1; continue
+                entry=float(nxt[1])
+                stop_pct=0.006
+                target_pct=0.012
+                stop=entry*(1-stop_pct if direction=="LONG" else 1+stop_pct)
+                target=entry*(1+target_pct if direction=="LONG" else 1-target_pct)
+                qty=request.risk_usdt/(entry*stop_pct + entry*(request.fee_rate+request.slippage_rate)*2)
+                exit_price=float(candles[min(len(candles)-1, candles.index(nxt)+12)][4])
+                exit_reason="time_exit"
+                entry_index=candles.index(nxt)
+                for future in candles[entry_index: min(len(candles),entry_index+13)]:
+                    hi,lo=float(future[2]),float(future[3])
+                    if direction=="LONG":
+                        if lo<=stop: exit_price=stop; exit_reason="stop"; break
+                        if hi>=target: exit_price=target; exit_reason="target"; break
+                    else:
+                        if hi>=stop: exit_price=stop; exit_reason="stop"; break
+                        if lo<=target: exit_price=target; exit_reason="target"; break
+                gross=(exit_price-entry)*qty*(1 if direction=="LONG" else -1)
+                costs=(entry+exit_price)*qty*(request.fee_rate+request.slippage_rate)
+                trade={"symbol":asset["symbol"],"direction":direction,"entry_time_ms":int(nxt[0]),
+                       "exit_reason":exit_reason,"correlation":round(corr,4),"volume_ratio":round(vol_ratio,2),
+                       "gross_pnl_usdt":gross,"costs_usdt":costs,"net_pnl_usdt":gross-costs}
+                trades_for_asset.append(trade)
+                i += max(1, min(13, candles.index(nxt)+13-candles.index(cur)))
+            all_trades.extend(trades_for_asset)
+            oos_trades.extend(t for t in trades_for_asset if t["entry_time_ms"]>=split_time)
+            asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
+                                  "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
+        all_trades.sort(key=lambda x:x["entry_time_ms"])
+        oos_trades.sort(key=lambda x:x["entry_time_ms"])
+        return {
+            "strategy":"cmc_top100_leader_correlation_15m_historical_replay_v1",
+            "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
+            "requested_days":request.days,"candles_requested_per_asset":limit,
+            "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
+            "assets_with_data":len(asset_reports),"assets_skipped":skipped,
+            "timeframe":"15m","correlation_window_returns":96,"correlation_threshold":request.correlation_threshold,
+            "entry_rules":"positive leader basket momentum + candidate momentum + 12-bar breakout + relative volume >=1.5 + positive correlation; next candle open",
+            "risk_per_trade_usdt":request.risk_usdt,"stop_percent":0.6,"target_percent":1.2,
+            "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
+            "full_sample":_regime_stats(all_trades),"out_of_sample":_regime_stats(oos_trades),
+            "oos_split":"chronological 70/30 by shared leader-basket timestamps",
+            "trades":all_trades[:100],"asset_breakdown":asset_reports,
+            "limitations":["Current CMC top-100 constituents are applied retrospectively (survivorship bias).",
+                           "15m-only replay; 1m confirmation is not yet included in this 30-day run.",
+                           "OHLCV stop/target ordering is conservative: stop is assumed first if both touch in one candle.",
+                           "A 70/30 split is a preliminary holdout, not a fully nested walk-forward test."],
+            "execution":"backtest_only_no_orders_sent",
+            "generated_at":datetime.now(timezone.utc).isoformat()
+        }
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise HTTPException(502, "Market-regime historical replay unavailable: " + type(err).__name__ + ": " + str(err)[:200])
+
+
 class ScalpWalkForwardRequest(BaseModel):
     symbol: str = "BTCUSDT"
     category: str = "linear"
