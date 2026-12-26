@@ -1026,6 +1026,7 @@ class MarketRegimeBacktestRequest(BaseModel):
     asset_momentum_threshold: float = 0.002
     breakout_window: int = 16
     candle_close_location_threshold: float = 0.70
+    require_two_hourly_candles: bool = True
     leverage_cap: float | None = None
 
 
@@ -1189,17 +1190,31 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 leverage_by_symbol[asset["symbol"]] = leverage_info
                 leverage_checked.append(asset)
             selected = leverage_checked
-            _set_regime_progress(job_id, "دریافت ۲۰ روز کندل‌های ۱۵ دقیقه‌ای", 4, 5)
+            _set_regime_progress(job_id, "دریافت کندل‌های ۱۵ دقیقه‌ای و یک‌ساعته", 4, 5)
             semaphore = asyncio.Semaphore(5)
             async def get15(symbol):
                 async with semaphore:
                     rows = await fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=limit,
                                                     request_timeout_seconds=12, max_attempts=2)
                 result = closed_candles(rows, 900000, now_ms)
-                _set_regime_progress(job_id, f"کندل دریافت شد: {symbol} ({len(result)}/{limit})", 4, 5)
+                _set_regime_progress(job_id, f"کندل ۱۵دقیقه‌ای دریافت شد: {symbol} ({len(result)}/{limit})", 4, 5)
                 return result
+            async def get1h(symbol):
+                async with semaphore:
+                    rows = await fetch_lbank_ohlcv(session, symbol, "linear", "1h",
+                                                    limit=request.days * 24 + 4,
+                                                    request_timeout_seconds=12, max_attempts=2)
+                return closed_candles(rows, 3600000, now_ms)
             leader_rows = await asyncio.gather(*(get15(s) for s in leaders))
             candidate_rows = await asyncio.gather(*(get15(x["symbol"]) for x in selected), return_exceptions=True)
+            hourly_results = await asyncio.gather(*(get1h(x["symbol"]) for x in selected), return_exceptions=True)
+            hourly_by_symbol = {
+                asset["symbol"]: rows for asset, rows in zip(selected, hourly_results)
+                if not isinstance(rows, Exception)
+            }
+            hourly_errors = [{"symbol": selected[i]["symbol"], "reason": "1h confirmation candles unavailable: " + str(rows)[:160]}
+                             for i, rows in enumerate(hourly_results) if isinstance(rows, Exception)]
+            skipped.extend(hourly_errors)
             candle_errors = [{"symbol":selected[i]["symbol"],"reason":str(row)[:200]}
                              for i,row in enumerate(candidate_rows) if isinstance(row, Exception)]
             skipped.extend(candle_errors)
@@ -1211,12 +1226,16 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         basket_times = sorted(basket)
         split_time = basket_times[int(len(basket_times)*0.70)] if len(basket_times)>20 else 0
         all_trades, oos_trades, asset_reports = [], [], []
+        hourly_confirmation_rejected = 0
         for asset, candles in zip(selected, candidate_rows):
             if isinstance(candles, Exception) or len(candles) < 300:
                 skipped.append({"symbol":asset["symbol"],"reason":"insufficient historical candles"})
                 continue
             returns = _returns_by_time(candles)
             candle_by_ts = {int(c[0]):c for c in candles}
+            hourly_rows = hourly_by_symbol.get(asset["symbol"], [])
+            hourly_by_ts = {int(c[0]): c for c in hourly_rows}
+            hourly_times = sorted(hourly_by_ts)
             times = sorted(set(returns).intersection(basket))
             trades_for_asset=[]
             i=100
@@ -1255,6 +1274,27 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                     direction="SHORT"
                 if not direction:
                     i+=1; continue
+                if request.require_two_hourly_candles:
+                    # Only use fully closed 1h candles available before this 15m signal candle.
+                    completed_hour_times = [ht for ht in hourly_times if ht + 3600000 <= ts]
+                    if len(completed_hour_times) < 2:
+                        hourly_confirmation_rejected += 1
+                        i += 1
+                        continue
+                    h1_ts, h2_ts = completed_hour_times[-2], completed_hour_times[-1]
+                    if h2_ts - h1_ts != 3600000:
+                        hourly_confirmation_rejected += 1
+                        i += 1
+                        continue
+                    h1, h2 = hourly_by_ts[h1_ts], hourly_by_ts[h2_ts]
+                    if direction == "LONG":
+                        hourly_ok = float(h1[4]) > float(h1[1]) and float(h2[4]) > float(h2[1])
+                    else:
+                        hourly_ok = float(h1[4]) < float(h1[1]) and float(h2[4]) < float(h2[1])
+                    if not hourly_ok:
+                        hourly_confirmation_rejected += 1
+                        i += 1
+                        continue
                 entry=float(nxt[1])
                 leverage_info = leverage_by_symbol.get(asset["symbol"])
                 if not leverage_info:
@@ -1340,7 +1380,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             asset_reports.append({"symbol":symbol,"trades":len(symbol_trades),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in symbol_trades),4)})
         return {
-            "strategy":"cmc_top100_leader_correlation_15m_historical_replay_v1",
+            "strategy":"cmc_top100_leader_correlation_15m_with_two_closed_1h_candle_confirmation_v2",
             "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
             "requested_days":request.days,"candles_requested_per_asset":limit,
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
@@ -1351,7 +1391,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "asset_momentum_threshold":request.asset_momentum_threshold,
                 "breakout_window":request.breakout_window,
                 "candle_close_location_threshold":request.candle_close_location_threshold},
-            "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; next candle open",
+            "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; when enabled, require the candidate asset's two most recent fully closed consecutive 1h candles to both close in trade direction; next 15m candle open",
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
