@@ -1111,8 +1111,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
     """Thirty-day multi-asset historical replay for the CMC leader-correlation strategy. No orders."""
     if not 5 <= request.scan_limit <= 20:
         raise HTTPException(400, "scan_limit must be between 5 and 20")
-    if not 20 <= request.days <= 30:
-        raise HTTPException(400, "days must be between 20 and 30")
+    if not 20 <= request.days <= 90:
+        raise HTTPException(400, "days must be between 20 and 90")
     if not 100 <= request.wallet_balance_usdt <= 10000000:
         raise HTTPException(400, "wallet_balance_usdt must be between 100 and 10000000")
     if not 1 <= request.margin_per_trade_usdt <= request.wallet_balance_usdt:
@@ -1425,8 +1425,8 @@ async def _run_regime_backtest_job(job_id: str, request: MarketRegimeBacktestReq
 
 @app.post("/api/backtest/market-regime/start")
 async def start_market_regime_backtest(request: MarketRegimeBacktestRequest):
-    if not 5 <= request.scan_limit <= 20 or not 20 <= request.days <= 30:
-        raise HTTPException(400, "scan_limit must be 5..20 and days must be 20..30")
+    if not 5 <= request.scan_limit <= 20 or not 20 <= request.days <= 90:
+        raise HTTPException(400, "scan_limit must be 5..20 and days must be 20..90")
     job_id = str(uuid.uuid4())
     REGIME_BACKTEST_JOBS[job_id] = {
         "job_id": job_id, "status": "queued",
