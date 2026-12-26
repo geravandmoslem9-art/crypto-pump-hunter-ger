@@ -1021,6 +1021,7 @@ class MarketRegimeBacktestRequest(BaseModel):
     fee_rate: float = 0.0006
     slippage_rate: float = 0.0005
     correlation_threshold: float = 0.55
+    leverage_cap: float | None = None
 
 
 def _regime_stats(trades, initial_equity=1000.0):
@@ -1121,6 +1122,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         raise HTTPException(400, "fee_rate and slippage_rate must be between 0 and 0.01")
     if not 0.2 <= request.correlation_threshold <= 0.95:
         raise HTTPException(400, "correlation_threshold must be between 0.2 and 0.95")
+    if request.leverage_cap is not None and not 1 <= request.leverage_cap <= 100:
+        raise HTTPException(400, "leverage_cap must be between 1 and 100")
     try:
         timeout = aiohttp.ClientTimeout(total=60, connect=8, sock_read=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -1231,7 +1234,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 leverage_info = leverage_by_symbol.get(asset["symbol"])
                 if not leverage_info:
                     i+=1; continue
-                leverage = float(leverage_info["max_leverage"])
+                exchange_max_leverage = float(leverage_info["max_leverage"])
+                leverage = min(exchange_max_leverage, float(request.leverage_cap)) if request.leverage_cap is not None else exchange_max_leverage
                 margin = float(request.margin_per_trade_usdt)
                 notional = margin * leverage
                 qty = notional / entry
@@ -1258,7 +1262,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                        "exit_time_ms":int(candles[exit_index][0]), "exit_reason":exit_reason,
                        "correlation":round(corr,4),"volume_ratio":round(vol_ratio,2),
                        "margin_usdt":margin,"notional_usdt":round(notional,4),"leverage":leverage,
-                       "max_leverage_tier":leverage_info,
+                       "max_leverage_tier":leverage_info,"exchange_max_leverage":exchange_max_leverage,
                        "gross_pnl_usdt":gross,"costs_usdt":costs,"net_pnl_usdt":gross-costs}
                 trades_for_asset.append(trade)
                 i += max(1, min(13, candles.index(nxt)+13-candles.index(cur)))
@@ -1324,7 +1328,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "peak_open_margin_usdt":round(peak_open_margin,4),"portfolio_skipped_trades":len(skipped_portfolio),
                 "ending_equity_usdt":round(request.wallet_balance_usdt + sum(t["net_pnl_usdt"] for t in all_trades),4),
                 "stop_loss_target_usdt_per_trade":request.stop_loss_usdt,
-                "target_r_multiple":request.target_r_multiple,"margin_mode":"CROSS_SIMULATION"},
+                "target_r_multiple":request.target_r_multiple,"leverage_cap":request.leverage_cap,"margin_mode":"CROSS_SIMULATION"},
             "leverage_source":"LBank V3 public market/risk-limit maxLeverage and maintenanceMargin tiers",
             "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
             "full_sample":_regime_stats(all_trades, request.wallet_balance_usdt),
