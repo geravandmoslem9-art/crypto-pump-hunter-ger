@@ -1025,6 +1025,7 @@ class MarketRegimeBacktestRequest(BaseModel):
     asset_momentum_threshold: float = 0.002
     breakout_window: int = 16
     candle_close_location_threshold: float = 0.70
+    min_atr_cost_multiple: float = 0.0
     leverage_cap: float | None = None
 
 
@@ -1134,6 +1135,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         raise HTTPException(400, "breakout_window must be between 8 and 48")
     if not 0.5 <= request.candle_close_location_threshold <= 0.95:
         raise HTTPException(400, "candle_close_location_threshold must be between 0.5 and 0.95")
+    if not 0 <= request.min_atr_cost_multiple <= 10:
+        raise HTTPException(400, "min_atr_cost_multiple must be between 0 and 10")
     if request.leverage_cap is not None and not 1 <= request.leverage_cap <= 100:
         raise HTTPException(400, "leverage_cap must be between 1 and 100")
     try:
@@ -1268,6 +1271,18 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 if not direction:
                     i+=1; continue
                 entry=float(nxt[1])
+                # Cost-aware volatility gate: require recent 15m average true range to
+                # exceed estimated round-trip fees+slippage by a configurable multiple.
+                atr_ranges=[]
+                previous_close=float(prior[0][1])
+                for atr_candle in prior[-20:]:
+                    atr_high=float(atr_candle[2]); atr_low=float(atr_candle[3]); atr_close=float(atr_candle[4])
+                    atr_ranges.append(max(atr_high-atr_low, abs(atr_high-previous_close), abs(atr_low-previous_close)))
+                    previous_close=atr_close
+                atr_pct=(sum(atr_ranges)/len(atr_ranges))/entry if atr_ranges and entry>0 else 0.0
+                estimated_round_trip_cost_rate=2.0*(request.fee_rate+request.slippage_rate)
+                if request.min_atr_cost_multiple > 0 and atr_pct < estimated_round_trip_cost_rate*request.min_atr_cost_multiple:
+                    i+=1; continue
                 leverage_info = leverage_by_symbol.get(asset["symbol"])
                 if not leverage_info:
                     i+=1; continue
@@ -1326,6 +1341,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                        "leader_momentum":round(basket_mom,6),"asset_momentum":round(coin_mom,6),
                        "breakout_window":request.breakout_window,"close_location":round(close_location,3),
                        "margin_usdt":margin,"notional_usdt":round(notional,4),"leverage":leverage,
+                       "recent_15m_atr_percent":round(atr_pct*100,4),"atr_to_round_trip_cost_multiple":round(atr_pct/estimated_round_trip_cost_rate,3) if estimated_round_trip_cost_rate>0 else None,
                        "max_leverage_tier":leverage_info,"exchange_max_leverage":exchange_max_leverage,
                        "gross_pnl_usdt":gross,"costs_usdt":costs,"net_pnl_usdt":gross-costs}
                 trades_for_asset.append(trade)
@@ -1387,7 +1403,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "leader_momentum_threshold":request.leader_momentum_threshold,
                 "asset_momentum_threshold":request.asset_momentum_threshold,
                 "breakout_window":request.breakout_window,
-                "candle_close_location_threshold":request.candle_close_location_threshold},
+                "candle_close_location_threshold":request.candle_close_location_threshold,
+                "min_atr_cost_multiple":request.min_atr_cost_multiple},
             "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; enter at next 15m candle open without 1h pre-entry confirmation",
             "exit_rules":"gross stop-loss of $20 per trade excluding fees/slippage; otherwise exit at the close of the first fully closed 1h candle after entry that closes in trade direction; 12x15m max-hold fallback remains active",
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
