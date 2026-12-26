@@ -1959,6 +1959,62 @@ async def _translate_news_items(items):
         return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 5}) for index, item in enumerate(items)))
 
 
+
+@app.get("/api/translation/diagnostics")
+async def translation_diagnostics():
+    """Temporary, non-secret connectivity probe for the two public Persian translation providers."""
+    sample = "Bitcoin rose sharply after the market received positive news."
+    results = []
+    timeout = aiohttp.ClientTimeout(total=12, connect=5)
+    async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
+        # Google public translation endpoint
+        started = time.monotonic()
+        try:
+            async with session.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": "en", "tl": "fa", "dt": "t", "q": sample},
+                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+            ) as response:
+                raw = await response.text()
+                translated = ""
+                try:
+                    payload = json.loads(raw)
+                    translated = "".join(str(part[0]) for part in (payload[0] or [])
+                                          if isinstance(part, list) and part and part[0]).strip()
+                except Exception:
+                    pass
+                results.append({"provider": "google", "http_status": response.status,
+                                "persian_chars": len(re.findall(r"[\\u0600-\\u06FF]", translated)),
+                                "translation_sample": translated[:180], "body_sample": raw[:180],
+                                "elapsed_ms": round((time.monotonic()-started)*1000)})
+        except Exception as err:
+            results.append({"provider": "google", "error_type": type(err).__name__,
+                            "error": str(err)[:220], "elapsed_ms": round((time.monotonic()-started)*1000)})
+        # MyMemory public translation endpoint
+        started = time.monotonic()
+        try:
+            async with session.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": sample, "langpair": "en|fa"},
+                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+            ) as response:
+                raw = await response.text()
+                translated = ""
+                try:
+                    payload = json.loads(raw)
+                    translated = html.unescape(str((payload.get("responseData") or {}).get("translatedText") or ""))
+                except Exception:
+                    pass
+                results.append({"provider": "mymemory", "http_status": response.status,
+                                "persian_chars": len(re.findall(r"[\\u0600-\\u06FF]", translated)),
+                                "translation_sample": translated[:180], "body_sample": raw[:180],
+                                "elapsed_ms": round((time.monotonic()-started)*1000)})
+        except Exception as err:
+            results.append({"provider": "mymemory", "error_type": type(err).__name__,
+                            "error": str(err)[:220], "elapsed_ms": round((time.monotonic()-started)*1000)})
+    return {"ok": any(x.get("persian_chars", 0) >= 3 for x in results),
+            "providers": results, "generated_at": datetime.now(timezone.utc).isoformat()}
+
 def _parse_news_time(value):
     if not value:
         return None
