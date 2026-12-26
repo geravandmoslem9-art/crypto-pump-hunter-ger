@@ -56,7 +56,7 @@ import kotlin.math.max
 
 /*
  * AI Crypto Hunter - single-file Android prototype.
- * Sources: public LBank market data, Free Crypto News, Blockmetric public movements.
+ * Sources: public LBank market data and large-trade flow, multi-source crypto RSS news.
  * This app does NOT place orders. Signals are experimental and must be paper-tested.
  */
 
@@ -232,7 +232,6 @@ private fun describeNetworkError(error: Throwable): String {
 
 private const val LBANK = "https://openapi.lbank.com"
 private const val NEWS = "https://crypto-hunter-api-production.up.railway.app"
-private const val WHALES = "https://api.blockmetric.io"
 private const val MIN_TURNOVER_USDT = 250000.0
 private const val MIN_SIGNAL_SCORE = 85
 
@@ -513,25 +512,40 @@ private fun fetchNews(): List<Article> {
 }
 
 private fun fetchWhales(): List<WhaleEvent> {
+    // Use the same verified LBank public recent-trades feed as the backend radar.
+    // These are sampled exchange trades, not identified wallets or verified whale identities.
     val root = getJson(
-        "$WHALES/v1/movements?minUsd=100000&limit=100",
-        mapOf("X-Blockmetric-Access" to "public")
+        "$NEWS/api/whales/scan?category=both&min_notional_usdt=5000&markets=8&trades_per_market=50&limit=30"
     )
-    val rows = arrayAt(root, "data", "movements", "results") ?: JSONArray()
-
-    return (0 until rows.length()).mapNotNull { i ->
-        val x = rows.optJSONObject(i) ?: return@mapNotNull null
-        val asset = x.optString("asset").uppercase(Locale.US)
-        if (asset.isBlank()) return@mapNotNull null
-
-        WhaleEvent(
-            asset,
-            x.optString("type").lowercase(Locale.US),
-            number(x, "usd", "amountUsd", "valueUsd"),
-            x.optString("title"),
-            x.optJSONObject("details")?.toString() ?: x.optString("details")
-        )
+    val rows = arrayAt(root, "markets") ?: JSONArray()
+    val events = ArrayList<WhaleEvent>()
+    for (i in 0 until rows.length()) {
+        val x = rows.optJSONObject(i) ?: continue
+        val rawSymbol = x.optString("symbol").uppercase(Locale.US)
+        val asset = rawSymbol.substringBefore("/").substringBefore(":")
+            .removeSuffix("USDT").removeSuffix("_USDT").trim()
+        if (asset.isBlank()) continue
+        val buy = number(x, "large_buy_volume_usdt")
+        val sell = number(x, "large_sell_volume_usdt")
+        val net = number(x, "large_trade_net_flow_usdt")
+        val bias = x.optString("flow_bias")
+        if (bias == "buy_pressure_in_sample" && net > 0.0) {
+            events += WhaleEvent(
+                asset, "big_trade", net, "large buy flow",
+                "خرید بزرگ ${usd(buy)}؛ فروش بزرگ ${usd(sell)}؛ خالص نمونه ${usd(net)}؛ " +
+                    "بازار ${x.optString("category")}؛ معاملات بزرگ ${x.optInt("large_trade_count")}؛ " +
+                    "اطمینان نمونه ${x.optString("sample_confidence")}"
+            )
+        } else if (bias == "sell_pressure_in_sample" && net < 0.0) {
+            events += WhaleEvent(
+                asset, "big_trade", abs(net), "large sell flow",
+                "خرید بزرگ ${usd(buy)}؛ فروش بزرگ ${usd(sell)}؛ خالص نمونه ${usd(net)}؛ " +
+                    "بازار ${x.optString("category")}؛ معاملات بزرگ ${x.optInt("large_trade_count")}؛ " +
+                    "اطمینان نمونه ${x.optString("sample_confidence")}"
+            )
+        }
     }
+    return events
 }
 
 private val positiveWords = listOf("partnership", "adoption", "integration", "launch", "approved", "approval", "etf inflow", "listing", "upgrade", "buyback", "bullish", "funding", "investment", "mainnet", "inflow")
@@ -602,12 +616,14 @@ private fun whaleScore(asset: String, events: List<WhaleEvent>): Pair<Int?, List
             }
             "big_trade" -> {
                 val d = e.text.lowercase(Locale.US)
-                if (d.contains("buy") || d.contains("long")) {
-                    score += 8
-                    reasons.add("معامله بزرگ با جهت خرید: ${e.asset} ($amount)")
-                } else if (d.contains("sell") || d.contains("short")) {
-                    score -= 8
-                    reasons.add("معامله بزرگ با جهت فروش: ${e.asset} ($amount)")
+                // Scale the contribution by sampled net flow; cap each market's impact.
+                val weight = (e.usd / 10000.0).toInt().coerceIn(1, 10)
+                if (d.contains("buy") || d.contains("large buy")) {
+                    score += weight
+                    reasons.add("غلبه خرید معاملات بزرگ LBank در نمونه: ${e.asset} ($amount؛ وزن $weight)")
+                } else if (d.contains("sell") || d.contains("large sell")) {
+                    score -= weight
+                    reasons.add("غلبه فروش معاملات بزرگ LBank در نمونه: ${e.asset} ($amount؛ وزن $weight)")
                 }
             }
         }
@@ -751,7 +767,7 @@ private fun scanAll(category: String = "linear", timeframe: String = "15m"): Sca
     var newsStatus = "در حال دریافت"
     try {
         whaleEvents = fetchWhales()
-        whaleStatus = "${whaleEvents.size} رویداد دریافت شد (Blockmetric)"
+        whaleStatus = "${whaleEvents.size} جریان معاملات بزرگ از LBank دریافت شد (نمونه معاملات عمومی)"
     } catch (e: Exception) {
         whaleStatus = "ناموفق: ${describeNetworkError(e)}"
         errors.add("نهنگ‌ها: $whaleStatus")
