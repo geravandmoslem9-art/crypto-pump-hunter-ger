@@ -9,10 +9,6 @@ import time
 from math import isfinite
 import html
 
-try:
-    import argostranslate.translate as argos_translate
-except Exception:
-    argos_translate = None
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
@@ -1862,16 +1858,6 @@ def _translation_chunks(value, max_chars=2400):
     return chunks
 
 
-async def _translate_with_local_argos(value):
-    """Translate locally with the bundled Argos English-to-Persian model."""
-    if argos_translate is None:
-        return ""
-    try:
-        return str(await asyncio.to_thread(argos_translate.translate, value, "en", "fa") or "").strip()
-    except Exception:
-        return ""
-
-
 async def _translate_news_text_fa(value, session):
     text_value = _clean_news_text(value)
     if not text_value:
@@ -1916,11 +1902,6 @@ async def _translate_news_text_fa(value, session):
         now = time.time()
         if cached and now - cached[0] < NEWS_TRANSLATION_CACHE_TTL:
             return cached[1]
-        # Prefer the bundled offline model: no external quota, proxy or provider dependency.
-        local_translation = await _translate_with_local_argos(chunk)
-        if translation_quality(chunk, local_translation):
-            NEWS_TRANSLATION_CACHE[chunk] = (now, local_translation)
-            return local_translation
         url = "https://translate.googleapis.com/translate_a/single"
         translated = ""
         try:
