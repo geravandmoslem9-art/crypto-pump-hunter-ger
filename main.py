@@ -1003,13 +1003,17 @@ async def backtest_market_model(request: MarketModelBacktestRequest):
 class MarketRegimeBacktestRequest(BaseModel):
     scan_limit: int = 15
     days: int = 30
-    risk_usdt: float = 2.5
+    wallet_balance_usdt: float = 1000.0
+    margin_per_trade_usdt: float = 20.0
+    max_margin_fraction: float = 0.20
+    stop_loss_usdt: float = 23.0
+    target_r_multiple: float = 2.0
     fee_rate: float = 0.0006
     slippage_rate: float = 0.0005
     correlation_threshold: float = 0.55
 
 
-def _regime_stats(trades):
+def _regime_stats(trades, initial_equity=1000.0):
     if not trades:
         return {"trades": 0, "wins": 0, "losses": 0, "win_rate_percent": 0.0,
                 "net_pnl_usdt": 0.0, "gross_pnl_usdt": 0.0, "costs_usdt": 0.0,
@@ -1018,7 +1022,7 @@ def _regime_stats(trades):
     losses = [t for t in trades if t["net_pnl_usdt"] <= 0]
     gross_profit = sum(t["net_pnl_usdt"] for t in wins)
     gross_loss = abs(sum(t["net_pnl_usdt"] for t in losses))
-    equity, peak, max_dd = 500.0, 500.0, 0.0
+    equity, peak, max_dd = float(initial_equity), float(initial_equity), 0.0
     for trade in trades:
         equity += trade["net_pnl_usdt"]
         peak = max(peak, equity)
@@ -1032,8 +1036,39 @@ def _regime_stats(trades):
         "costs_usdt": round(sum(t["costs_usdt"] for t in trades), 4),
         "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
         "max_drawdown_percent": round(max_dd, 3),
-        "return_percent_on_500": round(sum(t["net_pnl_usdt"] for t in trades) / 500 * 100, 3),
+        "return_percent_on_initial_equity": round(sum(t["net_pnl_usdt"] for t in trades) / initial_equity * 100, 3),
     }
+
+
+async def _lbank_leverage_for_notional(session, symbol, notional_usdt):
+    """Fetch public LBank risk tiers and choose the max leverage valid for this position notional."""
+    url = "https://openapi.lbank.com/api/v3/market/risk-limit"
+    headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
+    async with session.post(url, json={"symbol": symbol}, headers=headers) as response:
+        raw = await response.text()
+        if response.status != 200:
+            raise RuntimeError(f"LBank risk-limit HTTP {response.status} for {symbol}: {raw[:160]}")
+    body = json.loads(raw)
+    if not isinstance(body, dict) or str(body.get("code")) != "200":
+        raise RuntimeError(f"LBank risk-limit API error for {symbol}: {raw[:160]}")
+    data = body.get("data") or {}
+    rows = data.get("list", []) if isinstance(data, dict) else []
+    tiers = []
+    for row in rows:
+        try:
+            cap = float(row.get("riskLimitValue") or 0)
+            lev = float(row.get("maxLeverage") or 0)
+            mmr = float(row.get("maintenanceMargin") or 0)
+            if cap > 0 and lev >= 1 and mmr >= 0:
+                tiers.append({"risk_limit_usdt": cap, "max_leverage": lev, "maintenance_margin_rate": mmr})
+        except (TypeError, ValueError):
+            continue
+    eligible = sorted((x for x in tiers if x["risk_limit_usdt"] >= notional_usdt), key=lambda x:x["risk_limit_usdt"])
+    if not eligible:
+        return None
+    tier = eligible[0]
+    return {"max_leverage": tier["max_leverage"], "risk_limit_usdt": tier["risk_limit_usdt"],
+            "maintenance_margin_rate": tier["maintenance_margin_rate"]}
 
 
 @app.post("/api/backtest/market-regime")
@@ -1043,8 +1078,16 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
         raise HTTPException(400, "scan_limit must be between 5 and 20")
     if not 20 <= request.days <= 30:
         raise HTTPException(400, "days must be between 20 and 30")
-    if not 0 < request.risk_usdt <= 15:
-        raise HTTPException(400, "risk_usdt must be greater than 0 and no more than 15")
+    if not 100 <= request.wallet_balance_usdt <= 10000000:
+        raise HTTPException(400, "wallet_balance_usdt must be between 100 and 10000000")
+    if not 1 <= request.margin_per_trade_usdt <= request.wallet_balance_usdt:
+        raise HTTPException(400, "margin_per_trade_usdt must be between 1 and wallet balance")
+    if not 0.01 <= request.max_margin_fraction <= 0.20:
+        raise HTTPException(400, "max_margin_fraction must be between 0.01 and 0.20")
+    if not 1 <= request.stop_loss_usdt <= request.wallet_balance_usdt:
+        raise HTTPException(400, "stop_loss_usdt must be between 1 and wallet balance")
+    if not 0.5 <= request.target_r_multiple <= 10:
+        raise HTTPException(400, "target_r_multiple must be between 0.5 and 10")
     if not 0 <= request.fee_rate <= 0.01 or not 0 <= request.slippage_rate <= 0.01:
         raise HTTPException(400, "fee_rate and slippage_rate must be between 0 and 0.01")
     if not 0.2 <= request.correlation_threshold <= 0.95:
@@ -1081,6 +1124,28 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
                                  "turnover":float(ticker_map[sym].get("turnover24") or 0)})
             universe.sort(key=lambda x:x["turnover"], reverse=True)
             selected = universe[:request.scan_limit]
+            leverage_results = await asyncio.gather(*(
+                _lbank_leverage_for_notional(
+                    session, asset["symbol"], request.margin_per_trade_usdt * 200.0
+                ) for asset in selected
+            ), return_exceptions=True)
+            leverage_by_symbol = {}
+            leverage_checked = []
+            for asset, leverage_info in zip(selected, leverage_results):
+                if isinstance(leverage_info, Exception) or not leverage_info:
+                    skipped.append({"symbol": asset["symbol"], "reason": "LBank leverage/risk tier unavailable for requested position size"})
+                    continue
+                # Query the risk tier again at the actual selected tier's notional; the first pass
+                # only confirms that at least one valid tier exists up to the 200x search ceiling.
+                lev = min(200.0, float(leverage_info["max_leverage"]))
+                actual_notional = request.margin_per_trade_usdt * lev
+                actual_info = await _lbank_leverage_for_notional(session, asset["symbol"], actual_notional)
+                if not actual_info:
+                    skipped.append({"symbol": asset["symbol"], "reason": "No LBank risk tier covers position notional"})
+                    continue
+                leverage_by_symbol[asset["symbol"]] = actual_info
+                leverage_checked.append(asset)
+            selected = leverage_checked
             semaphore = asyncio.Semaphore(8)
             async def get15(symbol):
                 async with semaphore:
@@ -1129,26 +1194,37 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
                 if not direction:
                     i+=1; continue
                 entry=float(nxt[1])
-                stop_pct=0.006
-                target_pct=0.012
+                leverage_info = leverage_by_symbol.get(asset["symbol"])
+                if not leverage_info:
+                    i+=1; continue
+                leverage = float(leverage_info["max_leverage"])
+                margin = float(request.margin_per_trade_usdt)
+                notional = margin * leverage
+                qty = notional / entry
+                round_trip_cost_rate = 2.0 * (request.fee_rate + request.slippage_rate)
+                stop_pct = max(0.0001, request.stop_loss_usdt / notional - round_trip_cost_rate)
+                target_pct = stop_pct * request.target_r_multiple
                 stop=entry*(1-stop_pct if direction=="LONG" else 1+stop_pct)
                 target=entry*(1+target_pct if direction=="LONG" else 1-target_pct)
-                qty=request.risk_usdt/(entry*stop_pct + entry*(request.fee_rate+request.slippage_rate)*2)
                 exit_price=float(candles[min(len(candles)-1, candles.index(nxt)+12)][4])
                 exit_reason="time_exit"
                 entry_index=candles.index(nxt)
-                for future in candles[entry_index: min(len(candles),entry_index+13)]:
+                exit_index=min(len(candles)-1, entry_index+12)
+                for future_index, future in enumerate(candles[entry_index: min(len(candles),entry_index+13)], start=entry_index):
                     hi,lo=float(future[2]),float(future[3])
                     if direction=="LONG":
-                        if lo<=stop: exit_price=stop; exit_reason="stop"; break
-                        if hi>=target: exit_price=target; exit_reason="target"; break
+                        if lo<=stop: exit_price=stop; exit_reason="stop"; exit_index=future_index; break
+                        if hi>=target: exit_price=target; exit_reason="target"; exit_index=future_index; break
                     else:
-                        if hi>=stop: exit_price=stop; exit_reason="stop"; break
-                        if lo<=target: exit_price=target; exit_reason="target"; break
+                        if hi>=stop: exit_price=stop; exit_reason="stop"; exit_index=future_index; break
+                        if lo<=target: exit_price=target; exit_reason="target"; exit_index=future_index; break
                 gross=(exit_price-entry)*qty*(1 if direction=="LONG" else -1)
                 costs=(entry+exit_price)*qty*(request.fee_rate+request.slippage_rate)
                 trade={"symbol":asset["symbol"],"direction":direction,"entry_time_ms":int(nxt[0]),
-                       "exit_reason":exit_reason,"correlation":round(corr,4),"volume_ratio":round(vol_ratio,2),
+                       "exit_time_ms":int(candles[exit_index][0]), "exit_reason":exit_reason,
+                       "correlation":round(corr,4),"volume_ratio":round(vol_ratio,2),
+                       "margin_usdt":margin,"notional_usdt":round(notional,4),"leverage":leverage,
+                       "max_leverage_tier":leverage_info,
                        "gross_pnl_usdt":gross,"costs_usdt":costs,"net_pnl_usdt":gross-costs}
                 trades_for_asset.append(trade)
                 i += max(1, min(13, candles.index(nxt)+13-candles.index(cur)))
@@ -1157,7 +1233,33 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
             asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
         all_trades.sort(key=lambda x:x["entry_time_ms"])
-        oos_trades.sort(key=lambda x:x["entry_time_ms"])
+        # Enforce the portfolio-wide cross-margin budget: open margin may never exceed 20% of wallet.
+        max_open_positions = int((request.wallet_balance_usdt * request.max_margin_fraction) // request.margin_per_trade_usdt)
+        accepted_trades, active = [], []
+        for trade in all_trades:
+            active = [x for x in active if x["exit_time_ms"] > trade["entry_time_ms"]]
+            if len(active) >= max_open_positions:
+                continue
+            # Cross-account stress check: after every open position reaches its configured stop,
+            # equity must remain above aggregate maintenance margin for the open portfolio.
+            projected = active + [trade]
+            projected_stop_equity = request.wallet_balance_usdt - len(projected) * request.stop_loss_usdt
+            projected_maintenance = sum(
+                x["notional_usdt"] * float(x["max_leverage_tier"]["maintenance_margin_rate"])
+                for x in projected
+            )
+            if projected_stop_equity <= projected_maintenance:
+                continue
+            accepted_trades.append(trade)
+            active.append(trade)
+        all_trades = accepted_trades
+        all_trades.sort(key=lambda x:x["entry_time_ms"])
+        oos_trades = [t for t in all_trades if t["entry_time_ms"] >= split_time]
+        asset_reports = []
+        for symbol in sorted(set(t["symbol"] for t in all_trades)):
+            symbol_trades = [t for t in all_trades if t["symbol"] == symbol]
+            asset_reports.append({"symbol":symbol,"trades":len(symbol_trades),
+                                  "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in symbol_trades),4)})
         return {
             "strategy":"cmc_top100_leader_correlation_15m_historical_replay_v1",
             "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
@@ -1166,9 +1268,16 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
             "assets_with_data":len(asset_reports),"assets_skipped":skipped,
             "timeframe":"15m","correlation_window_returns":96,"correlation_threshold":request.correlation_threshold,
             "entry_rules":"positive leader basket momentum + candidate momentum + 12-bar breakout + relative volume >=1.5 + positive correlation; next candle open",
-            "risk_per_trade_usdt":request.risk_usdt,"stop_percent":0.6,"target_percent":1.2,
+            "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
+                "margin_per_trade_usdt":request.margin_per_trade_usdt,
+                "max_margin_fraction":request.max_margin_fraction,
+                "max_total_open_margin_usdt":round(request.wallet_balance_usdt*request.max_margin_fraction,4),
+                "max_open_positions":max_open_positions,"stop_loss_target_usdt_per_trade":request.stop_loss_usdt,
+                "target_r_multiple":request.target_r_multiple,"margin_mode":"CROSS_SIMULATION"},
+            "leverage_source":"LBank V3 public market/risk-limit maxLeverage and maintenanceMargin tiers",
             "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
-            "full_sample":_regime_stats(all_trades),"out_of_sample":_regime_stats(oos_trades),
+            "full_sample":_regime_stats(all_trades, request.wallet_balance_usdt),
+            "out_of_sample":_regime_stats(oos_trades, request.wallet_balance_usdt),
             "oos_split":"chronological 70/30 by shared leader-basket timestamps",
             "trades":all_trades[:100],"asset_breakdown":asset_reports,
             "limitations":["Current CMC top-100 constituents are applied retrospectively (survivorship bias).",
