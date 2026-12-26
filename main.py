@@ -28,7 +28,7 @@ from market_model_backtest import backtest_futures, backtest_spot, backtest_meme
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
-BUILD_MARKER = "ai-hunter-x9-multifactor-liquidity-sweep-v1-2026-12-26"
+BUILD_MARKER = "ai-hunter-x9-multifactor-jsonld-news-v2-2026-12-27"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "50"))
 MIN_TURNOVER_USDT = float(os.getenv("MIN_TURNOVER_USDT", "100000"))
 RISK_USDT_DEFAULT = float(os.getenv("RISK_USDT_DEFAULT", "10.0"))
@@ -1747,15 +1747,51 @@ class _ArticleTextParser(HTMLParser):
         return selected[:12000]
 
 
+def _jsonld_article_bodies(value):
+    """Collect articleBody fields from JSON-LD without treating generic metadata as article text."""
+    found = []
+    if isinstance(value, dict):
+        body = value.get("articleBody")
+        if isinstance(body, str) and len(body.strip()) >= 300:
+            found.append(_clean_news_text(body))
+        for child in value.values():
+            found.extend(_jsonld_article_bodies(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.extend(_jsonld_article_bodies(child))
+    return found
+
+
+def _extract_jsonld_article_text(raw):
+    """Read structured Article/NewsArticle articleBody blocks when publisher markup omits paragraphs."""
+    candidates = []
+    for match in re.finditer(
+        r'<script\\b[^>]*type=["\\']application/ld\\+json["\\'][^>]*>(.*?)</script\\s*>',
+        raw[:1500000], flags=re.IGNORECASE | re.DOTALL,
+    ):
+        payload = match.group(1).strip()
+        if not payload:
+            continue
+        try:
+            candidates.extend(_jsonld_article_bodies(json.loads(payload)))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+    candidates = [text for text in candidates if len(text) >= 300]
+    if not candidates:
+        return ""
+    return max(candidates, key=len)[:12000]
+
+
 async def _fetch_full_article_text(session, url):
-    """Best-effort fetch; if a publisher blocks access, the RSS excerpt remains labeled as such."""
+    """Fetch article text using JSON-LD articleBody first, then visible article paragraphs."""
     try:
         parsed = urlparse(str(url or ""))
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             return ""
-        if parsed.hostname.lower() in ("localhost", "127.0.0.1", "::1"):
+        host = parsed.hostname.lower().rstrip(".")
+        if host in ("localhost", "127.0.0.1", "::1") or not re.fullmatch(r"[a-z0-9.-]+", host):
             return ""
-        timeout = aiohttp.ClientTimeout(total=8, connect=3)
+        timeout = aiohttp.ClientTimeout(total=10, connect=3)
         async with session.get(
             url,
             headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Crypto-Hunter/1.0)"},
@@ -1765,9 +1801,13 @@ async def _fetch_full_article_text(session, url):
             if response.status != 200 or "html" not in response.headers.get("Content-Type", "").lower():
                 return ""
             raw = await response.text(errors="ignore")
+        structured = _extract_jsonld_article_text(raw)
+        if len(structured) >= 300:
+            return structured
         parser = _ArticleTextParser()
         parser.feed(raw[:1500000])
-        return parser.get_text()
+        visible = parser.get_text()
+        return visible if len(visible) >= len(structured) else structured
     except Exception:
         return ""
 
@@ -1876,7 +1916,7 @@ async def _translate_news_items(items):
                 "article_translation_status": article_status,
                 "translation_status": "translated" if translated_ok(original_title, title_fa) and translated_ok(original_summary, summary_fa) and (article_ok or not original_article) else "partial_or_unavailable",
             }
-        return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 2}) for index, item in enumerate(items)))
+        return await asyncio.gather(*(translate_item({**item, "_fetch_full_article": index < 5}) for index, item in enumerate(items)))
 
 
 def _parse_news_time(value):
