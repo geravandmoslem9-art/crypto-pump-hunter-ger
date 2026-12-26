@@ -1842,7 +1842,7 @@ NEWS_TRANSLATION_SEMAPHORE = asyncio.Semaphore(2)
 ARTICLE_FETCH_SEMAPHORE = asyncio.Semaphore(3)
 
 
-def _translation_chunks(value, max_chars=2400):
+def _translation_chunks(value, max_chars=1000):
     remaining = value.strip()
     chunks = []
     while remaining:
@@ -1871,11 +1871,11 @@ async def _translate_news_text_fa(value, session):
         if not original:
             return True
         persian_count = len(re.findall(r"[\u0600-\u06FF]", translated or ""))
-        return bool(translated) and translated.strip() != original.strip() and persian_count >= max(3, int(len(original) * 0.12))
+        return bool(translated) and translated.strip() != original.strip() and len(translated) >= int(len(original) * 0.5) and persian_count >= max(4, int(len(translated) * 0.16))
 
     async def translate_with_mymemory(value):
         # MyMemory accepts short requests; split long paragraphs to avoid silent truncation.
-        pieces = _translation_chunks(value, max_chars=450)
+        pieces = _translation_chunks(value, max_chars=300)
         async def translate_piece(piece):
             try:
                 async with NEWS_TRANSLATION_SEMAPHORE:
@@ -1907,7 +1907,7 @@ async def _translate_news_text_fa(value, session):
         try:
             async with NEWS_TRANSLATION_SEMAPHORE:
                 async with session.get(
-                    url, params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": chunk},
+                    url, params={"client": "gtx", "sl": "en", "tl": "fa", "dt": "t", "q": chunk},
                     headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Crypto-Hunter/1.0)", "Accept": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=18, connect=6),
                 ) as response:
@@ -1960,7 +1960,7 @@ async def _translate_news_items(items):
                 if not original:
                     return True
                 persian_chars = len(re.findall(r"[\u0600-\u06FF]", translated or ""))
-                return bool(translated) and persian_chars >= max(3, int(len(original) * 0.12))
+                return bool(translated) and len(translated) >= int(len(original) * 0.5) and persian_chars >= max(4, int(len(translated) * 0.16))
 
             article_ok = bool(original_article) and translated_ok(original_article, article_fa)
             article_status = "translated" if article_ok else ("partial_or_unavailable" if original_article else "summary_only")
