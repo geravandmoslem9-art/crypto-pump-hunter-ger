@@ -44,6 +44,24 @@ def _stats(trades: list[dict[str, Any]], initial_equity: float = 500.0) -> dict[
     }
 
 
+def _trade_breakdown(trades: list[dict[str, Any]], key_fn) -> dict[str, Any]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for trade in trades:
+        key = str(key_fn(trade))
+        groups.setdefault(key, []).append(trade)
+    result = {}
+    for key, items in sorted(groups.items()):
+        pnls = [float(t.get("net_pnl_usdt", 0.0)) for t in items]
+        result[key] = {
+            "trades": len(items),
+            "wins": sum(1 for pnl in pnls if pnl > 0),
+            "win_rate_percent": round(sum(1 for pnl in pnls if pnl > 0) / len(items) * 100, 2),
+            "net_pnl_usdt": round(sum(pnls), 4),
+            "average_net_pnl_usdt": round(sum(pnls) / len(items), 4),
+        }
+    return result
+
+
 def _simulate(rows: list[list[float]], start_idx: int, side: str, entry: float,
               stop: float, target: float, risk_usdt: float, fee_rate: float,
               slippage_rate: float, max_bars: int) -> tuple[dict[str, Any], int]:
@@ -114,6 +132,12 @@ def _finish(model: str, symbol: str, rows: list[list[float]], trades: list[dict[
         "costs": {"fee_rate_each_side": fee_rate, "slippage_rate_each_side": slippage_rate,
                   "position_sizing": "fixed_risk_usdt_using_stop_distance"},
         "full_sample": _stats(trades), "out_of_sample": oos_stats,
+        "diagnostics": {
+            "all_by_exit_reason": _trade_breakdown(trades, lambda t: t.get("exit_reason", "unknown")),
+            "oos_by_exit_reason": _trade_breakdown(oos, lambda t: t.get("exit_reason", "unknown")),
+            "all_by_entry_month_utc": _trade_breakdown(trades, lambda t: datetime.fromtimestamp(t["entry_time_ms"] / 1000, timezone.utc).strftime("%Y-%m")),
+            "oos_by_entry_month_utc": _trade_breakdown(oos, lambda t: datetime.fromtimestamp(t["entry_time_ms"] / 1000, timezone.utc).strftime("%Y-%m")),
+        },
         "trades_detail": trades[-min(requested, 100):],
         "methodology": [
             "سیگنال فقط با کندل‌های بسته‌شده و اطلاعات موجود تا همان زمان محاسبه شده است.",
@@ -164,6 +188,8 @@ def backtest_futures(one: list[list[float]], five: list[list[float]], fifteen: l
         trade, exit_idx = _simulate(one, entry_idx, side, entry, stop, target,
                                     risk_usdt, fee_rate, slippage_rate, 60)
         trade["signal_time_ms"] = int(ts)
+        trade["signal_score"] = signal.get("score")
+        trade["signal_factors"] = signal.get("factors")
         trades.append(trade)
         next_allowed = exit_idx + 1
     return _finish("futures_hunter_v1", symbol, one, trades, split_ts,
@@ -196,6 +222,8 @@ def backtest_spot(one: list[list[float]], symbol: str, risk_usdt: float, fee_rat
         trade, exit_idx = _simulate(one, entry_idx, "LONG", entry, stop, target,
                                     risk_usdt, fee_rate, slippage_rate, 48)
         trade["signal_time_ms"] = int(one[i][0])
+        trade["signal_score"] = signal.get("score")
+        trade["signal_factors"] = signal.get("factors")
         trades.append(trade)
         next_allowed = exit_idx + 1
     return _finish("spot_trend_hunter_v1", symbol, one, trades, split_ts,
@@ -233,6 +261,8 @@ def backtest_meme(five: list[list[float]], fifteen: list[list[float]], symbol: s
         trade, exit_idx = _simulate(five, entry_idx, "LONG", entry, stop, target,
                                     risk_usdt, fee_rate, slippage_rate, 48)
         trade["signal_time_ms"] = int(ts)
+        trade["signal_score"] = signal.get("score")
+        trade["signal_factors"] = signal.get("factors")
         trades.append(trade)
         next_allowed = exit_idx + 1
     return _finish("meme_surge_hunter_v1", symbol, five, trades, split_ts,
