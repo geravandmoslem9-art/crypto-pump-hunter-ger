@@ -176,7 +176,7 @@ def backtest_spot(one: list[list[float]], symbol: str, risk_usdt: float, fee_rat
 
 
 def backtest_meme(five: list[list[float]], fifteen: list[list[float]], symbol: str,
-                  turnover_24h_usdt: float, risk_usdt: float, fee_rate: float,
+                  risk_usdt: float, fee_rate: float,
                   slippage_rate: float, detail_limit: int = 100) -> dict[str, Any]:
     if min(len(five), len(fifteen)) < 100:
         raise ValueError("برای بک‌تست میم‌کوین حداقل ۱۰۰ کندل معتبر از هر تایم‌فریم لازم است")
@@ -188,7 +188,9 @@ def backtest_meme(five: list[list[float]], fifteen: list[list[float]], symbol: s
         if len(q) < 60 or i < next_allowed:
             continue
         try:
-            signal = analyze_meme_surge(five[max(0, i-119):i+1], q, symbol, turnover_24h_usdt)
+            recent_24h = five[max(0, i-287):i+1]
+            turnover_24h = sum(float(r[6]) if len(r) > 6 else float(r[5]) * float(r[4]) for r in recent_24h)
+            signal = analyze_meme_surge(five[max(0, i-119):i+1], q, symbol, turnover_24h)
         except ValueError:
             continue
         if signal["signal"] != "SURGE_WATCH":
