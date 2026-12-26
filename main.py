@@ -1001,8 +1001,8 @@ async def backtest_market_model(request: MarketModelBacktestRequest):
 
 
 class MarketRegimeBacktestRequest(BaseModel):
-    scan_limit: int = 15
-    days: int = 30
+    scan_limit: int = 10
+    days: int = 20
     wallet_balance_usdt: float = 1000.0
     margin_per_trade_usdt: float = 20.0
     max_margin_fraction: float = 0.20
@@ -1041,14 +1041,33 @@ def _regime_stats(trades, initial_equity=1000.0):
 
 
 async def _lbank_leverage_for_margin(session, symbol, margin_usdt):
-    """Fetch LBank risk tiers and select the highest leverage whose tier covers margin × leverage."""
+    """Fetch one symbol's LBank risk tiers with a strict timeout and one bounded retry."""
     url = "https://openapi.lbank.com/api/v3/market/risk-limit"
     headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
-    async with session.post(url, json={"symbol": symbol}, headers=headers) as response:
-        raw = await response.text()
-        if response.status != 200:
-            raise RuntimeError(f"LBank risk-limit HTTP {response.status} for {symbol}: {raw[:160]}")
-    body = json.loads(raw)
+    last_error = None
+    for attempt in range(2):
+        try:
+            async with session.post(
+                url, json={"symbol": symbol}, headers=headers,
+                timeout=aiohttp.ClientTimeout(total=12, connect=5, sock_read=8),
+            ) as response:
+                raw = await response.text()
+                if response.status in (429, 500, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(0.5)
+                    continue
+                if response.status != 200:
+                    raise RuntimeError(f"LBank risk-limit HTTP {response.status} for {symbol}: {raw[:160]}")
+            body = json.loads(raw)
+            last_error = None
+            break
+        except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as err:
+            last_error = err
+            if attempt == 0:
+                await asyncio.sleep(0.4)
+                continue
+            raise RuntimeError(f"LBank risk-limit timed out/failed for {symbol}: {type(err).__name__}") from err
+    if last_error is not None:
+        raise RuntimeError(f"LBank risk-limit unavailable for {symbol}")
     if not isinstance(body, dict) or str(body.get("code")) != "200":
         raise RuntimeError(f"LBank risk-limit API error for {symbol}: {raw[:160]}")
     data = body.get("data") or {}
@@ -1071,7 +1090,7 @@ async def _lbank_leverage_for_margin(session, symbol, margin_usdt):
 
 
 @app.post("/api/backtest/market-regime")
-async def backtest_market_regime(request: MarketRegimeBacktestRequest):
+async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: str | None = None):
     """Thirty-day multi-asset historical replay for the CMC leader-correlation strategy. No orders."""
     if not 5 <= request.scan_limit <= 20:
         raise HTTPException(400, "scan_limit must be between 5 and 20")
@@ -1092,10 +1111,11 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
     if not 0.2 <= request.correlation_threshold <= 0.95:
         raise HTTPException(400, "correlation_threshold must be between 0.2 and 0.95")
     try:
-        timeout = aiohttp.ClientTimeout(total=900)
+        timeout = aiohttp.ClientTimeout(total=60, connect=8, sock_read=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             now_ms = int(time.time() * 1000)
             limit = request.days * 24 * 4
+            _set_regime_progress(job_id, "دریافت فهرست ۱۰۰ ارز کوین‌مارکت‌کپ", 1, 5)
             async with session.get(
                 "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing",
                 params={"start":"1","limit":"100","sortBy":"market_cap","sortType":"desc",
@@ -1108,6 +1128,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
             cmc_rows = ((json.loads(raw).get("data") or {}).get("cryptoCurrencyList") or [])
             if len(cmc_rows) < 90:
                 raise RuntimeError("CoinMarketCap top-100 response incomplete")
+            _set_regime_progress(job_id, "دریافت بازار فیوچرز LBank", 2, 5)
             tickers = await fetch_market_tickers(session, "linear")
             ticker_map = {r["symbol"].upper().replace("_",""): r for r in tickers}
             leaders = ["BTCUSDT","ETHUSDT","SOLUSDT"]
@@ -1124,10 +1145,12 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
             universe.sort(key=lambda x:x["turnover"], reverse=True)
             selected = universe[:request.scan_limit]
             skipped = []
-            leverage_results = await asyncio.gather(*(
-                _lbank_leverage_for_margin(session, asset["symbol"], request.margin_per_trade_usdt)
-                for asset in selected
-            ), return_exceptions=True)
+            _set_regime_progress(job_id, "بررسی اهرم و سطح ریسک ۱۰ ارز", 3, 5)
+            leverage_semaphore = asyncio.Semaphore(5)
+            async def get_leverage(asset):
+                async with leverage_semaphore:
+                    return await _lbank_leverage_for_margin(session, asset["symbol"], request.margin_per_trade_usdt)
+            leverage_results = await asyncio.gather(*(get_leverage(asset) for asset in selected), return_exceptions=True)
             leverage_by_symbol = {}
             leverage_checked = []
             for asset, leverage_info in zip(selected, leverage_results):
@@ -1137,13 +1160,16 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
                 leverage_by_symbol[asset["symbol"]] = leverage_info
                 leverage_checked.append(asset)
             selected = leverage_checked
-            semaphore = asyncio.Semaphore(8)
+            _set_regime_progress(job_id, "دریافت ۲۰ روز کندل‌های ۱۵ دقیقه‌ای", 4, 5)
+            semaphore = asyncio.Semaphore(5)
             async def get15(symbol):
                 async with semaphore:
                     rows = await fetch_lbank_ohlcv(session, symbol, "linear", "15m", limit=limit)
                 return closed_candles(rows, 900000, now_ms)
             leader_rows = await asyncio.gather(*(get15(s) for s in leaders))
             candidate_rows = await asyncio.gather(*(get15(x["symbol"]) for x in selected), return_exceptions=True)
+            _set_regime_progress(job_id, "تحلیل همبستگی و شبیه‌سازی معاملات", 5, 5)
+        _set_regime_progress(job_id, "محاسبه نتایج و کنترل ریسک سبد", 5, 5)
         leader_maps = [_returns_by_time(x) for x in leader_rows]
         shared_leader_times = sorted(set(leader_maps[0]).intersection(leader_maps[1],leader_maps[2]))
         basket = {t:sum(m[t] for m in leader_maps)/3 for t in shared_leader_times}
@@ -1276,7 +1302,9 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
                            "OHLCV stop/target ordering is conservative: stop is assumed first if both touch in one candle.",
                            "A 70/30 split is a preliminary holdout, not a fully nested walk-forward test."],
             "execution":"backtest_only_no_orders_sent",
-            "generated_at":datetime.now(timezone.utc).isoformat()
+            "generated_at":datetime.now(timezone.utc).isoformat(),
+            "data_collection_limits":{"risk_limit_request_timeout_seconds":12,"risk_limit_retries":1,"parallel_risk_requests":5,"parallel_candle_symbols":5,"session_timeout_seconds":60},
+            "portfolio_validation":{"max_concurrent_positions":max_open_positions,"max_total_open_margin_usdt":round(request.wallet_balance_usdt*request.max_margin_fraction,4),"requested_candidate_assets":request.scan_limit}
         }
     except HTTPException:
         raise
@@ -1287,13 +1315,22 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest):
 # Long-running leader-correlation backtests are launched separately from the polling request.
 REGIME_BACKTEST_JOBS = {}
 
+def _set_regime_progress(job_id, stage, completed, total):
+    if not job_id:
+        return
+    job = REGIME_BACKTEST_JOBS.get(job_id)
+    if job is not None:
+        job["progress"] = {"stage": stage, "completed": int(completed), "total": int(total),
+                            "percent": round(int(completed) / max(1, int(total)) * 100)}
+
 async def _run_regime_backtest_job(job_id: str, request: MarketRegimeBacktestRequest):
     job = REGIME_BACKTEST_JOBS[job_id]
     job["status"] = "running"
     job["started_at"] = datetime.now(timezone.utc).isoformat()
     try:
-        result = await backtest_market_regime(request)
+        result = await backtest_market_regime(request, job_id=job_id)
         job["result"] = result
+        _set_regime_progress(job_id, "گزارش نهایی آماده شد", 5, 5)
         job["status"] = "completed"
     except Exception as err:
         job["error"] = {"type": type(err).__name__, "message": str(err)[:500]}
@@ -1308,6 +1345,7 @@ async def start_market_regime_backtest(request: MarketRegimeBacktestRequest):
     job_id = str(uuid.uuid4())
     REGIME_BACKTEST_JOBS[job_id] = {
         "job_id": job_id, "status": "queued",
+        "progress": {"stage":"در صف اجرا", "completed":0, "total":5, "percent":0},
         "created_at": datetime.now(timezone.utc).isoformat(),
         "request": request.model_dump(),
     }
