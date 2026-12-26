@@ -14,6 +14,12 @@ def _stats(trades: list[dict[str, Any]], initial_equity: float = 500.0) -> dict[
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p < 0]
     gross_profit, gross_loss = sum(wins), abs(sum(losses))
+    gross_pnl = sum(float(t.get("gross_pnl_usdt", 0.0)) for t in trades)
+    estimated_costs = sum(float(t.get("estimated_fees_and_slippage_usdt", 0.0)) for t in trades)
+    risk_budget = sum(float(t.get("risk_usdt", 0.0)) for t in trades)
+    avg_win = sum(wins) / len(wins) if wins else 0.0
+    avg_loss = abs(sum(losses) / len(losses)) if losses else 0.0
+    break_even = avg_loss / (avg_win + avg_loss) * 100 if avg_win + avg_loss else 0.0
     equity = peak = initial_equity
     max_dd = 0.0
     for pnl in pnls:
@@ -25,6 +31,12 @@ def _stats(trades: list[dict[str, Any]], initial_equity: float = 500.0) -> dict[
         "trades": len(pnls), "wins": len(wins), "losses": len(losses),
         "win_rate_percent": round(len(wins) / len(pnls) * 100, 2) if pnls else 0.0,
         "net_pnl_usdt": round(sum(pnls), 4),
+        "gross_pnl_before_costs_usdt": round(gross_pnl, 4),
+        "estimated_fees_and_slippage_usdt": round(estimated_costs, 4),
+        "cost_as_percent_of_risk_budget": round(estimated_costs / risk_budget * 100, 2) if risk_budget else 0.0,
+        "average_winning_trade_net_usdt": round(avg_win, 4),
+        "average_losing_trade_net_usdt": round(avg_loss, 4),
+        "break_even_win_rate_percent_at_observed_payoff": round(break_even, 2),
         "return_percent_on_500": round(sum(pnls) / initial_equity * 100, 4),
         "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else ("infinite" if gross_profit else None),
         "max_drawdown_percent": round(max_dd, 4),
@@ -38,8 +50,11 @@ def _simulate(rows: list[list[float]], start_idx: int, side: str, entry: float,
     distance = abs(entry - stop)
     if entry <= 0 or distance <= 0 or risk_usdt <= 0:
         raise ValueError("invalid entry, stop or risk")
-    qty = risk_usdt / distance
     cost_rate = fee_rate + slippage_rate
+    # Size to the all-in stop budget, not just the raw price distance.
+    # This includes estimated entry+exit fees and slippage; gap-through stops can still exceed it.
+    all_in_loss_per_unit = distance + (entry + stop) * cost_rate
+    qty = risk_usdt / all_in_loss_per_unit
     end_idx = min(len(rows) - 1, start_idx + max_bars)
     exit_price, reason, exit_idx = rows[end_idx][4], "time_exit", end_idx
     for j in range(start_idx, end_idx + 1):
@@ -47,14 +62,16 @@ def _simulate(rows: list[list[float]], start_idx: int, side: str, entry: float,
         if side == "LONG":
             # Conservative same-candle policy: stop wins if both levels are touched.
             if low <= stop:
-                exit_price, reason, exit_idx = stop, "stop_loss", j
+                # A stop-market order can fill worse than its trigger after a gap.
+                exit_price, reason, exit_idx = min(stop, rows[j][1]), "stop_loss", j
                 break
             if high >= target:
                 exit_price, reason, exit_idx = target, "take_profit_2", j
                 break
         else:
             if high >= stop:
-                exit_price, reason, exit_idx = stop, "stop_loss", j
+                # A stop-market order can fill worse than its trigger after a gap.
+                exit_price, reason, exit_idx = max(stop, rows[j][1]), "stop_loss", j
                 break
             if low <= target:
                 exit_price, reason, exit_idx = target, "take_profit_2", j
@@ -76,8 +93,17 @@ def _simulate(rows: list[list[float]], start_idx: int, side: str, entry: float,
 def _finish(model: str, symbol: str, rows: list[list[float]], trades: list[dict[str, Any]],
             split_ts: int, fee_rate: float, slippage_rate: float, requested: int) -> dict[str, Any]:
     oos = [t for t in trades if t["entry_time_ms"] >= split_ts]
+    oos_stats = _stats(oos)
+    if oos_stats["trades"] < 30:
+        validation_status = "insufficient_out_of_sample_trades"
+    elif oos_stats["net_pnl_usdt"] <= 0 or (isinstance(oos_stats["profit_factor"], (int, float)) and oos_stats["profit_factor"] <= 1):
+        validation_status = "negative_out_of_sample_expectancy"
+    else:
+        validation_status = "paper_only_requires_forward_validation"
     return {
         "ok": True, "model": model, "symbol": symbol,
+        "validation_status": validation_status,
+        "minimum_out_of_sample_trades_for_reliability": 30,
         "history": {
             "candles_received": len(rows),
             "start_utc": datetime.fromtimestamp(rows[0][0] / 1000, timezone.utc).isoformat(),
@@ -87,14 +113,15 @@ def _finish(model: str, symbol: str, rows: list[list[float]], trades: list[dict[
         },
         "costs": {"fee_rate_each_side": fee_rate, "slippage_rate_each_side": slippage_rate,
                   "position_sizing": "fixed_risk_usdt_using_stop_distance"},
-        "full_sample": _stats(trades), "out_of_sample": _stats(oos),
+        "full_sample": _stats(trades), "out_of_sample": oos_stats,
         "trades_detail": trades[-min(requested, 100):],
         "methodology": [
             "سیگنال فقط با کندل‌های بسته‌شده و اطلاعات موجود تا همان زمان محاسبه شده است.",
             "ورود در بازشدن کندل بعدی؛ هیچ ورود با قیمت بسته‌شدن همان کندل فرض نشده است.",
-            "کارمزد و لغزش قیمت در ورود و خروج کسر شده‌اند.",
+            "کارمزد و لغزش قیمت در ورود و خروج کسر شده‌اند و در اندازه موقعیت برای ریسک توقف لحاظ شده‌اند.",
             "اگر حد ضرر و حد سود در یک کندل لمس شوند، حد ضرر مقدم فرض شده است.",
             "حداکثر زمان نگهداری محدود است؛ معامله باز در پایان بازه با قیمت بسته‌شدن بسته می‌شود.",
+            "حد ضرر در صورت گپ از قیمت بازشدن بدتر اجرا می‌شود؛ زیان واقعی می‌تواند از بودجه ریسک بیشتر شود.",
             "بخش خارج از نمونه، ۳۰٪ پایانی تاریخ است و برای ارزیابی اصلی مناسب‌تر از نتیجه کل است.",
         ],
         "limitations": [
