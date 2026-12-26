@@ -156,15 +156,11 @@ def atr(candles, period=14):
 
 
 async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
-    """Fetch up to 5000 LBank candles by paging backward with the startTime cursor.
-
-    LBank's live V3 response was observed to treat startTime as an upper cursor
-    for this endpoint: moving it to the oldest returned candle minus one interval
-    reliably returns the preceding page. Advancing it forward returns overlaps.
-    """
+    """Fetch recent LBank V3 candles, paging backward with the documented endTime cursor."""
     symbol = symbol.lower() if category == "spot" else symbol.upper()
     requested = max(1, min(int(limit), 5000))
-    interval_ms = {"1m": 1 * 60 * 1000, "5m": 5 * 60 * 1000, "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "4h": 4 * 60 * 60 * 1000}.get(timeframe)
+    interval_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000,
+                   "1h": 3_600_000, "4h": 14_400_000}.get(timeframe)
     if interval_ms is None:
         raise ValueError(f"Unsupported candle timeframe: {timeframe}")
     cache_key = (category, symbol, timeframe, requested)
@@ -174,14 +170,12 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
 
     url = "https://openapi.lbank.com/api/v3/market/kline"
     collected = {}
-    # Start at the current time, then move backward from each page's oldest candle.
-    start_time = int(time.time() * 1000)
-
+    end_time = int(time.time() * 1000)
     while len(collected) < requested:
         page_limit = min(1000, requested - len(collected))
         payload = {
             "category": category, "symbol": symbol, "interval": timeframe,
-            "limit": page_limit, "type": "market", "startTime": start_time,
+            "limit": page_limit, "type": "market", "endTime": end_time,
         }
         headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
         async with session.post(url, json=payload, headers=headers) as response:
@@ -212,7 +206,7 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
                 else:
                     timestamp = int(float(row[0]))
                     values = [float(v) for v in row[1:6]]
-                if timestamp < 1000000000000:
+                if timestamp < 1_000_000_000_000:
                     timestamp *= 1000
                 if timestamp > 0 and len(values) == 5 and all(isfinite(v) for v in values):
                     page.append([timestamp, *values])
@@ -226,10 +220,10 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
             collected[candle[0]] = candle
 
         oldest = min(c[0] for c in page)
-        next_start = oldest - interval_ms
-        if next_start >= start_time:
-            raise RuntimeError(f"LBank pagination did not move backward for {symbol} {timeframe}")
-        start_time = next_start
+        next_end = oldest - interval_ms
+        if next_end >= end_time:
+            raise RuntimeError(f"LBank endTime pagination did not move backward for {symbol} {timeframe}")
+        end_time = next_end
         if len(page) < page_limit or len(collected) >= requested:
             break
         await asyncio.sleep(0.12)
