@@ -1,0 +1,46 @@
+import unittest
+from market_models import analyze_futures, analyze_spot, analyze_meme_surge
+
+
+def candles(count, interval, drift=0.01, volume=1000.0):
+    rows=[]
+    price=100.0
+    for i in range(count):
+        previous=price
+        price *= 1 + drift
+        rows.append([i*interval, previous, max(previous,price)*1.002,
+                     min(previous,price)*0.998, price, volume*(1+(i%5)*0.1)])
+    return rows
+
+
+class IndependentMarketModelTests(unittest.TestCase):
+    def test_futures_model_is_analysis_only(self):
+        result=analyze_futures(candles(120,60000),candles(120,300000),candles(120,900000),"BTCUSDT")
+        self.assertEqual(result["model"],"futures_hunter_v1")
+        self.assertEqual(result["market"],"linear")
+        self.assertEqual(result["execution"],"analysis_only_no_orders_sent")
+        self.assertIn(result["signal"],{"LONG","SHORT","WAIT"})
+
+    def test_spot_model_never_emits_short(self):
+        result=analyze_spot(candles(120,3600000),candles(120,14400000),"BTC_USDT")
+        self.assertEqual(result["model"],"spot_trend_hunter_v1")
+        self.assertEqual(result["market"],"spot")
+        self.assertIn(result["signal"],{"BUY_CANDIDATE","WAIT"})
+        self.assertEqual(result["execution"],"analysis_only_no_orders_sent")
+
+    def test_meme_model_reports_risk_flags_and_no_guarantees(self):
+        result=analyze_meme_surge(candles(120,300000,drift=0.002,volume=10000),
+                                  candles(120,900000,drift=0.002,volume=10000),
+                                  "DOGE_USDT",turnover_usdt=100000)
+        self.assertEqual(result["model"],"meme_surge_hunter_v1")
+        self.assertIn("risk_flags",result)
+        self.assertIn("warning",result)
+        self.assertEqual(result["execution"],"analysis_only_no_orders_sent")
+
+    def test_insufficient_data_is_rejected(self):
+        with self.assertRaises(ValueError):
+            analyze_spot(candles(30,3600000),candles(30,14400000),"BTC_USDT")
+
+
+if __name__ == "__main__":
+    unittest.main()
