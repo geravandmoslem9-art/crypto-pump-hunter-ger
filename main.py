@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from paper_trading import simulate_trade, summarize_trades
 from backtest_strategy import run_strategy_backtest, run_walk_forward_backtest, _adx
 from scalp_strategy import run_scalp_walk_forward, run_strategy_lab_walk_forward
-from market_models import analyze_futures, analyze_spot, analyze_meme_surge
+from market_models import analyze_futures, analyze_spot, analyze_meme_surge, aggregate_four_hour
 from source_integrations import source_status, asset_intelligence
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
@@ -574,10 +574,8 @@ async def analyze_market_model(request: MarketModelRequest):
                 else:
                     raise HTTPException(400, "spot/meme symbol must use BASE_QUOTE format, e.g. btc_usdt")
                 if model == "spot":
-                    one, four = await asyncio.gather(
-                        fetch_lbank_ohlcv(session, symbol, "spot", "1h", limit=300),
-                        fetch_lbank_ohlcv(session, symbol, "spot", "4h", limit=200),
-                    )
+                    one = await fetch_lbank_ohlcv(session, symbol, "spot", "1h", limit=500)
+                    four = aggregate_four_hour(one)
                     report = analyze_spot(one, four, raw_symbol.upper())
                 else:
                     five, fifteen = await asyncio.gather(
