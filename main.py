@@ -186,10 +186,33 @@ async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100):
             "limit": page_limit, "type": "market", "startTime": start_time,
         }
         headers = {"Content-Type": "application/json", "ex-timestamp": str(time.time_ns())}
-        async with session.post(url, json=payload, headers=headers) as response:
-            raw = await response.text()
-            if response.status != 200:
-                raise RuntimeError(f"LBank HTTP {response.status} for {symbol}: {raw[:300]}")
+        raw = ""
+        last_fetch_error = None
+        for attempt in range(3):
+            try:
+                async with session.post(
+                    url, json=payload, headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=25, connect=8, sock_read=18),
+                ) as response:
+                    raw = await response.text()
+                    if response.status in (429, 500, 502, 503, 504) and attempt < 2:
+                        await asyncio.sleep(0.4 * (attempt + 1))
+                        continue
+                    if response.status != 200:
+                        raise RuntimeError(f"LBank HTTP {response.status} for {symbol}: {raw[:300]}")
+                last_fetch_error = None
+                break
+            except (aiohttp.ClientPayloadError, aiohttp.ServerDisconnectedError,
+                    aiohttp.ClientOSError, asyncio.TimeoutError) as err:
+                last_fetch_error = err
+                if attempt >= 2:
+                    raise RuntimeError(
+                        f"LBank candle page failed after 3 attempts for {symbol} {timeframe}: "
+                        f"{type(err).__name__}: {str(err)[:180]}"
+                    ) from err
+                await asyncio.sleep(0.35 * (attempt + 1))
+        if last_fetch_error is not None:
+            raise RuntimeError(f"LBank candle page unavailable for {symbol} {timeframe}")
         try:
             body = json.loads(raw)
         except json.JSONDecodeError as err:
