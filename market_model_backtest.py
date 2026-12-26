@@ -44,25 +44,52 @@ def _stats(trades: list[dict[str, Any]], initial_equity: float = 500.0) -> dict[
     }
 
 
+def _factor_bucket(name: str, value: Any) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (int, float)):
+        v = float(value)
+        if "rsi" in name:
+            bounds = [("lt_30", v < 30), ("30_40", 30 <= v < 40), ("40_50", 40 <= v < 50),
+                      ("50_60", 50 <= v < 60), ("60_70", 60 <= v < 70), ("70_80", 70 <= v < 80),
+                      ("gte_80", v >= 80)]
+        elif "relative_volume" in name or "volume_acceleration" in name:
+            bounds = [("lt_0.8", v < 0.8), ("0.8_1.0", 0.8 <= v < 1.0),
+                      ("1.0_1.3", 1.0 <= v < 1.3), ("1.3_1.8", 1.3 <= v < 1.8),
+                      ("1.8_2.5", 1.8 <= v < 2.5), ("gte_2.5", v >= 2.5)]
+        elif "return_" in name:
+            bounds = [("lt_0", v < 0), ("0_1", 0 <= v < 1), ("1_2", 1 <= v < 2),
+                      ("2_5", 2 <= v < 5), ("5_10", 5 <= v < 10), ("gte_10", v >= 10)]
+        elif "close_location" in name or "range_expansion" in name:
+            bounds = [("lt_0.5", v < 0.5), ("0.5_0.7", 0.5 <= v < 0.7),
+                      ("0.7_1.0", 0.7 <= v < 1.0), ("gte_1.0", v >= 1.0)]
+        else:
+            return f"{v:.2f}"
+        for label, matched in bounds:
+            if matched:
+                return label
+    return str(value)
+
+
 def _factor_breakdown(trades: list[dict[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
+    result: dict[str, list[dict[str, Any]]] = {}
     for trade in trades:
         factors = trade.get("signal_factors") or {}
         if not isinstance(factors, dict):
             continue
         for name, value in factors.items():
-            key = f"{name}={value}"
+            key = f"{name}={_factor_bucket(name, value)}"
             result.setdefault(key, []).append(trade)
     return {
         key: {
             "trades": len(items),
             "wins": sum(1 for t in items if float(t.get("net_pnl_usdt", 0.0)) > 0),
+            "win_rate_percent": round(sum(1 for t in items if float(t.get("net_pnl_usdt", 0.0)) > 0) / len(items) * 100, 2),
             "net_pnl_usdt": round(sum(float(t.get("net_pnl_usdt", 0.0)) for t in items), 4),
             "average_net_pnl_usdt": round(sum(float(t.get("net_pnl_usdt", 0.0)) for t in items) / len(items), 4),
         }
         for key, items in sorted(result.items())
     }
-
 
 def _trade_breakdown(trades: list[dict[str, Any]], key_fn) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {}
