@@ -65,7 +65,7 @@ async def fetch_dow_jones_5m(range_period="1mo"):
         raise ValueError("range must be 5d or 1mo")
     now = time.monotonic()
     if CACHE["rows"] is not None and now - CACHE["at"] < CACHE_TTL and range_period == "1mo":
-        return [dict(row) for row in CACHE["rows"]]
+        return [dict(row) for row in CACHE["rows"]], dict(CACHE["meta"])
 
     timeout = aiohttp.ClientTimeout(total=18, connect=6)
     params = {"range": range_period, "interval": "5m", "includePrePost": "false"}
@@ -107,7 +107,7 @@ async def fetch_dow_jones_5m(range_period="1mo"):
     if len(rows) < 80:
         raise RuntimeError(f"Insufficient closed 5-minute bars: {len(rows)}")
     if range_period == "1mo":
-        CACHE.update({"at": time.monotonic(), "rows": [dict(row) for row in rows]})
+        CACHE.update({"at": time.monotonic(), "rows": [dict(row) for row in rows], "meta": {"symbol": meta.get("symbol", "^DJI"), "exchange_timezone": meta.get("exchangeTimezoneName"), "currency": meta.get("currency"), "range": range_period, "interval": "5m"}})
     meta = result.get("meta") or {}
     return rows, {
         "symbol": meta.get("symbol", "^DJI"),
