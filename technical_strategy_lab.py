@@ -146,43 +146,84 @@ def _stats(trades, initial_equity):
             "avg_loss_usdt":round(gl/len(losses),4) if losses else 0.0,
             "max_drawdown_pct":round(dd,4),"expectancy_usdt":round(sum(pnls)/len(pnls),4) if pnls else None}
 
-def _simulate(rows, signals, risk_usdt, fee_rate, slippage_rate, atr_mult, reward_r, max_hold):
-    trades=[]; i=65
+def _simulate(rows, signals, risk_usdt, fee_rate, slippage_rate, atr_mult,
+              reward_r, max_hold, initial_equity, max_exposure_pct):
+    trades=[]
+    equity=float(initial_equity)
+    i=65
     while i<len(rows)-1:
+        if equity<=0:
+            break
         side=signals[i]
-        if side not in ("LONG","SHORT"): i+=1; continue
+        if side not in ("LONG","SHORT"):
+            i+=1
+            continue
         raw=float(rows[i+1][1]); a=_atr(rows[:i+1],14)
-        if a<=0 or raw<=0: i+=1; continue
-        dist=max(a*atr_mult,raw*.001); entry=raw*(1+slippage_rate if side=="LONG" else 1-slippage_rate)
-        stop=raw-dist if side=="LONG" else raw+dist; target=raw+dist*reward_r if side=="LONG" else raw-dist*reward_r
+        if a<=0 or raw<=0:
+            i+=1
+            continue
+        dist=max(a*atr_mult,raw*.001)
+        entry=raw*(1+slippage_rate if side=="LONG" else 1-slippage_rate)
+        stop=raw-dist if side=="LONG" else raw+dist
+        target=raw+dist*reward_r if side=="LONG" else raw-dist*reward_r
         stop_fill=stop*(1-slippage_rate if side=="LONG" else 1+slippage_rate)
         loss_unit=abs(entry-stop_fill)+(entry+stop_fill)*fee_rate
-        if loss_unit<=0: i+=1; continue
-        qty=risk_usdt/loss_unit; exit_idx=min(len(rows)-1,i+max_hold); exit_raw=float(rows[exit_idx][4]); reason="time_exit"
+        if loss_unit<=0:
+            i+=1
+            continue
+        # Apply the user's maximum wallet-exposure limit before sizing the position.
+        risk_sized_qty=risk_usdt/loss_unit
+        max_notional=equity*max_exposure_pct/100.0
+        exposure_capped_qty=max_notional/entry
+        qty=min(risk_sized_qty,exposure_capped_qty)
+        if qty<=0:
+            break
+        actual_risk=qty*loss_unit
+        exit_idx=min(len(rows)-1,i+max_hold)
+        exit_raw=float(rows[exit_idx][4])
+        reason="time_exit"
         for j in range(i+1,min(len(rows),i+max_hold+1)):
             bar=rows[j]
             sh,th=(bar[3]<=stop,bar[2]>=target) if side=="LONG" else (bar[2]>=stop,bar[3]<=target)
-            if sh: exit_idx=j; exit_raw=min(stop,bar[1]) if side=="LONG" else max(stop,bar[1]); reason="stop_loss"; break
-            if th: exit_idx=j; exit_raw=target; reason="take_profit"; break
+            if sh:
+                exit_idx=j
+                exit_raw=min(stop,bar[1]) if side=="LONG" else max(stop,bar[1])
+                reason="stop_loss"
+                break
+            if th:
+                exit_idx=j
+                exit_raw=target
+                reason="take_profit"
+                break
         fill=exit_raw*(1-slippage_rate if side=="LONG" else 1+slippage_rate)
         gross=(fill-entry)*qty if side=="LONG" else (entry-fill)*qty
-        fees=(entry+fill)*qty*fee_rate; net=gross-fees
-        trades.append({"side":side,"signal_time_ms":int(rows[i][0]),"entry_time_ms":int(rows[i+1][0]),
-            "exit_time_ms":int(rows[exit_idx][0]),"entry_price":round(entry,10),"exit_price":round(fill,10),
-            "stop_loss":round(stop,10),"take_profit":round(target,10),"risk_budget_usdt":risk_usdt,
-            "quantity":round(qty,10),"gross_pnl_usdt":round(gross,6),"estimated_fees_usdt":round(fees,6),
-            "net_pnl_usdt":round(net,6),"r_multiple":round(net/risk_usdt,4),"exit_reason":reason,
-            "bars_held":exit_idx-i,"execution":"paper_only_no_orders_sent"})
+        fees=(entry+fill)*qty*fee_rate
+        net=gross-fees
+        equity+=net
+        trades.append({
+            "side":side,"signal_time_ms":int(rows[i][0]),"entry_time_ms":int(rows[i+1][0]),
+            "exit_time_ms":int(rows[exit_idx][0]),"entry_price":round(entry,10),
+            "exit_price":round(fill,10),"stop_loss":round(stop,10),"take_profit":round(target,10),
+            "requested_risk_usdt":risk_usdt,"risk_budget_usdt":round(actual_risk,6),
+            "max_exposure_pct":max_exposure_pct,"max_notional_usdt":round(max_notional,6),
+            "position_notional_usdt":round(entry*qty,6),
+            "position_size_capped":qty<risk_sized_qty,
+            "quantity":round(qty,10),"gross_pnl_usdt":round(gross,6),
+            "estimated_fees_usdt":round(fees,6),"net_pnl_usdt":round(net,6),
+            "equity_after_trade":round(equity,6),"r_multiple":round(net/actual_risk,4) if actual_risk else None,
+            "exit_reason":reason,"bars_held":exit_idx-i,
+            "execution":"paper_only_no_orders_sent"})
         i=exit_idx+1
     return trades
 
 def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
                      fee_rate=.0006, slippage_rate=.0005, atr_mult=1.5,
-                     reward_r=2.0, max_hold_bars=24, initial_equity=500.0, detail_limit=30):
+                     reward_r=2.0, max_hold_bars=24, initial_equity=500.0, max_exposure_pct=20.0, detail_limit=30):
     if len(candles)<180: raise ValueError("حداقل ۱۸۰ کندل معتبر برای آزمایش ۱۲ سبک لازم است")
     if not (isfinite(risk_usdt) and 0<risk_usdt<=1000): raise ValueError("risk_usdt must be between 0 and 1000")
     if not (isfinite(fee_rate) and 0<=fee_rate<=.02 and isfinite(slippage_rate) and 0<=slippage_rate<=.02): raise ValueError("invalid fee_rate or slippage_rate")
     if not (1<=atr_mult<=5 and 1<=reward_r<=5 and 1<=max_hold_bars<=500): raise ValueError("invalid stop, target or holding-period parameters")
+    if not (isfinite(initial_equity) and initial_equity>0 and isfinite(max_exposure_pct) and 1<=max_exposure_pct<=100): raise ValueError("initial_equity must be positive and max_exposure_pct between 1 and 100")
     rows=[]
     for raw in sorted(candles,key=lambda x:int(x[0])):
         if len(raw)<6: continue
@@ -197,7 +238,7 @@ def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
         for k,v in found.items(): signals[k][i]=v
     reports={}
     for k,meta in MODEL_META.items():
-        trades=_simulate(rows,signals[k],risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars)
+        trades=_simulate(rows,signals[k],risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
         train=[t for t in trades if t["signal_time_ms"]<rows[split][0]]
         test=[t for t in trades if t["signal_time_ms"]>=rows[split][0]]
         reports[k]={"name_fa":meta[0],"rule_proxy":meta[1],"all_period":_stats(trades,initial_equity),
@@ -210,7 +251,7 @@ def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
             votes=[signals[m][i] for m in members]; longs=votes.count("LONG"); shorts=votes.count("SHORT")
             if longs>=required and longs>shorts: s[i]="LONG"
             elif shorts>=required and shorts>longs: s[i]="SHORT"
-        trades=_simulate(rows,s,risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars)
+        trades=_simulate(rows,s,risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
         train=[t for t in trades if t["signal_time_ms"]<rows[split][0]]
         test=[t for t in trades if t["signal_time_ms"]>=rows[split][0]]
         combos[name]={"members":members,"minimum_agreeing_models":required,
@@ -227,7 +268,7 @@ def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
         "split":{"train_percent":70,"out_of_sample_percent":30,"out_of_sample_start_ms":int(rows[split][0])},
         "assumptions":{"entry":"next candle open; signals use completed candles only",
             "stop":f"{atr_mult} x ATR(14), minimum 0.1%","target":f"{reward_r}R","max_holding_bars":max_hold_bars,
-            "risk_usdt_per_trade":risk_usdt,"fee_rate_per_side":fee_rate,"slippage_rate_per_side":slippage_rate,
+            "risk_usdt_per_trade_requested":risk_usdt,"max_wallet_exposure_pct":max_exposure_pct,"fee_rate_per_side":fee_rate,"slippage_rate_per_side":slippage_rate,
             "same_candle_stop_and_target":"stop_loss_first","position_policy":"one position per model/ensemble at a time"},
         "individual_models":reports,"combined_models":combos,"oos_ranking":ranking,
         "limitations":["Elliott, Gann, ICT, SMC, Harmonic and NeoWave are subjective schools; these are explicit research proxies, not canonical discretionary implementations.",
