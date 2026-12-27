@@ -37,7 +37,7 @@ async def run():
                     closed, symbol=f"{base}/USDT", timeframe=TIMEFRAME,
                     risk_usdt=10.0, fee_rate=0.0006, slippage_rate=0.0005,
                     atr_mult=1.5, reward_r=2.0, max_hold_bars=24,
-                    initial_equity=500.0, detail_limit=0,
+                    initial_equity=500.0, detail_limit=1,
                 )
                 item.update({
                     "status": "completed",
