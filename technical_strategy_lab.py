@@ -75,10 +75,19 @@ def _signal_map(rows):
     if cur["l"]<prior_l and cur["c"]>prior_l and cur["close_pos"]>.65 and vr>=1.25: out["wyckoff"]="LONG"
     elif cur["h"]>prior_h and cur["c"]<prior_h and cur["close_pos"]<.35 and vr>=1.25: out["wyckoff"]="SHORT"
 
-    # ICT proxy: liquidity raid + displacement + three-candle imbalance.
-    bull_fvg=rows[-1][3]>rows[-3][2]; bear_fvg=rows[-1][2]<rows[-3][3]
-    if cur["l"]<prior_l and cur["c"]>prior_l and cur["body"]>=atr*.8 and bull_fvg: out["ict"]="LONG"
-    elif cur["h"]>prior_h and cur["c"]<prior_h and cur["body"]>=atr*.8 and bear_fvg: out["ict"]="SHORT"
+    # ICT proxy: sweep occurs on the prior closed candle; current candle confirms displacement/FVG.
+    sweep_bar=_candle(rows[-2])
+    sweep_window=rows[-22:-2]
+    sweep_low=min(r[3] for r in sweep_window)
+    sweep_high=max(r[2] for r in sweep_window)
+    bull_sweep=sweep_bar["l"]<sweep_low and sweep_bar["c"]>sweep_low
+    bear_sweep=sweep_bar["h"]>sweep_high and sweep_bar["c"]<sweep_high
+    bull_fvg=rows[-1][3]>rows[-3][2]
+    bear_fvg=rows[-1][2]<rows[-3][3]
+    if bull_sweep and cur["c"]>cur["o"] and cur["body"]>=atr*.8 and cur["close_pos"]>=.65 and bull_fvg:
+        out["ict"]="LONG"
+    elif bear_sweep and cur["c"]<cur["o"] and cur["body"]>=atr*.8 and cur["close_pos"]<=.35 and bear_fvg:
+        out["ict"]="SHORT"
 
     # SMC proxy: break of structure and retest of the last opposite candle.
     bull_ob=next((r for r in reversed(rows[-8:-1]) if r[4]<r[1]),None)
