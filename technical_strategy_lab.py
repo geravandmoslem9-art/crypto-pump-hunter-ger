@@ -248,8 +248,12 @@ def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
     reports={}
     for k,meta in MODEL_META.items():
         trades=_simulate(rows,signals[k],risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
-        train=[t for t in trades if t["signal_time_ms"]<rows[split][0]]
-        test=[t for t in trades if t["signal_time_ms"]>=rows[split][0]]
+        train_rows=rows[:split]
+        train_signals=signals[k][:split]
+        train=_simulate(train_rows,train_signals,risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
+        oos_signals=[None]*len(rows)
+        oos_signals[split:]=signals[k][split:]
+        test=_simulate(rows,oos_signals,risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
         reports[k]={"name_fa":meta[0],"rule_proxy":meta[1],"all_period":_stats(trades,initial_equity),
                     "train_70pct":_stats(train,initial_equity),"out_of_sample_30pct":_stats(test,initial_equity),
                     "signal_count":sum(bool(x) for x in signals[k]),"trades_detail":trades[-detail_limit:]}
@@ -261,8 +265,10 @@ def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
             if longs>=required and longs>shorts: s[i]="LONG"
             elif shorts>=required and shorts>longs: s[i]="SHORT"
         trades=_simulate(rows,s,risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
-        train=[t for t in trades if t["signal_time_ms"]<rows[split][0]]
-        test=[t for t in trades if t["signal_time_ms"]>=rows[split][0]]
+        train=_simulate(rows[:split],s[:split],risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
+        oos_signals=[None]*len(rows)
+        oos_signals[split:]=s[split:]
+        test=_simulate(rows,oos_signals,risk_usdt,fee_rate,slippage_rate,atr_mult,reward_r,max_hold_bars,initial_equity,max_exposure_pct)
         combos[name]={"members":members,"minimum_agreeing_models":required,
             "all_period":_stats(trades,initial_equity),"train_70pct":_stats(train,initial_equity),
             "out_of_sample_30pct":_stats(test,initial_equity),"trades_detail":trades[-detail_limit:]}
@@ -278,7 +284,7 @@ def run_strategy_lab(candles, *, symbol, timeframe="5m", risk_usdt=10.0,
         "assumptions":{"entry":"next candle open; signals use completed candles only",
             "stop":f"{atr_mult} x ATR(14), minimum 0.1%","target":f"{reward_r}R","max_holding_bars":max_hold_bars,
             "risk_usdt_per_trade_requested":risk_usdt,"max_wallet_exposure_pct":max_exposure_pct,"fee_rate_per_side":fee_rate,"slippage_rate_per_side":slippage_rate,
-            "same_candle_stop_and_target":"stop_loss_first","position_policy":"one position per model/ensemble at a time"},
+            "same_candle_stop_and_target":"stop_loss_first","position_policy":"one position per model/ensemble at a time; train and holdout are independently simulated from initial equity"},
         "individual_models":reports,"combined_models":combos,"oos_ranking":ranking,
         "limitations":["Elliott, Gann, ICT, SMC, Harmonic and NeoWave are subjective schools; these are explicit research proxies, not canonical discretionary implementations.",
             "Market Profile is approximated from candle OHLCV, not tick-level volume-at-price/TPO.",
