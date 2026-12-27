@@ -3743,6 +3743,7 @@ async def strategy_lab_backtest(
     timeframe: str = "5m",
     limit: int = 1000,
     risk_usdt: float = 10.0,
+    max_exposure_pct: float = 20.0,
     fee_rate: float = PAPER_FEE_RATE,
     slippage_rate: float = PAPER_SLIPPAGE_RATE,
     atr_mult: float = 1.5,
@@ -3775,7 +3776,7 @@ async def strategy_lab_backtest(
         report = run_strategy_lab(
             closed_candles, symbol=f"{clean_symbol}/USDT",
             timeframe=timeframe, risk_usdt=risk_usdt,
-            fee_rate=fee_rate, slippage_rate=slippage_rate,
+            max_exposure_pct=max_exposure_pct, fee_rate=fee_rate, slippage_rate=slippage_rate,
             atr_mult=atr_mult, reward_r=reward_r,
             max_hold_bars=max_hold_bars,
         )
