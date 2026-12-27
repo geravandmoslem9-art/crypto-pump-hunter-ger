@@ -60,5 +60,14 @@ class TechnicalStrategyLabTests(unittest.TestCase):
         self.assertTrue(trades[0]["position_size_capped"])
 
 
+    def test_ict_sweep_and_displacement_sequence_can_generate_signal(self):
+        rows = []
+        for i in range(65):
+            rows.append([i * 300000, 100.0, 101.0, 99.0, 100.0, 1000.0])
+        rows[-2] = [63 * 300000, 99.2, 100.0, 98.5, 99.5, 1500.0]
+        rows[-1] = [64 * 300000, 101.5, 104.5, 101.5, 104.0, 1800.0]
+        self.assertEqual(_signal_map(rows)["ict"], "LONG")
+
+
 if __name__ == "__main__":
     unittest.main()
