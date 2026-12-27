@@ -28,6 +28,7 @@ from market_models import analyze_futures, analyze_spot, analyze_meme_surge, agg
 
 from market_model_backtest import backtest_futures, backtest_spot, backtest_meme
 from source_integrations import source_status, asset_intelligence
+from dow_jones import dow_jones_snapshot_and_backtest
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
 BUILD_MARKER = "market-regime-leader-impulse-v1-2026-12-27"
@@ -3652,6 +3653,28 @@ async def intelligence_asset(symbol: str):
     except ValueError as err:
         raise HTTPException(400, str(err)) from err
 
+
+
+
+@app.get("/api/dow-jones/5m/backtest")
+async def dow_jones_5m_backtest(range: str = "1mo"):
+    """Exploratory Dow Jones 5m analysis and paper backtest; never submits broker orders."""
+    if range not in ("5d", "1mo"):
+        raise HTTPException(400, "range must be 5d or 1mo")
+    try:
+        return await dow_jones_snapshot_and_backtest(range)
+    except Exception as err:
+        return {
+            "ok": False,
+            "status": "data_unavailable",
+            "market": "Dow Jones Industrial Average",
+            "symbol": "^DJI",
+            "timeframe": "5m",
+            "source": "Yahoo Finance chart (unofficial)",
+            "error": str(err)[:300],
+            "execution": "PAPER_ONLY_NO_BROKER_ORDERS",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
 
 @app.on_event("shutdown")
 async def shutdown():
