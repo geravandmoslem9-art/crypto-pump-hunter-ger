@@ -1,9 +1,13 @@
 """Run a real-data, paper-only strategy comparison against recent public LBank candles."""
 import asyncio
 import json
+import os
+import sys
 from datetime import datetime, timezone
 
 import aiohttp
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from main import fetch_lbank_ohlcv
 from technical_strategy_lab import run_strategy_lab
