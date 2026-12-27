@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from technical_strategy_lab import MODEL_META, ENSEMBLES, run_strategy_lab, _signal_map
+from technical_strategy_lab import MODEL_META, ENSEMBLES, run_strategy_lab, _signal_map, _simulate
 
 
 def synthetic_candles(count=420):
@@ -42,6 +42,22 @@ class TechnicalStrategyLabTests(unittest.TestCase):
             self.assertIn("estimated_fees_usdt", model["trades_detail"][0]) if model["trades_detail"] else None
             self.assertIn("out_of_sample_30pct", model)
             self.assertIn("max_drawdown_pct", model["out_of_sample_30pct"])
+
+
+    def test_position_notional_respects_wallet_exposure_cap(self):
+        rows = []
+        for i in range(70):
+            rows.append([i * 300000, 100.0, 101.0, 99.0, 100.0, 1000.0])
+        signals = [None] * len(rows)
+        signals[65] = "LONG"
+        trades = _simulate(
+            rows, signals, risk_usdt=10.0, fee_rate=0.0006,
+            slippage_rate=0.0005, atr_mult=1.5, reward_r=2.0,
+            max_hold=1, initial_equity=500.0, max_exposure_pct=20.0,
+        )
+        self.assertEqual(len(trades), 1)
+        self.assertLessEqual(trades[0]["position_notional_usdt"], 100.0 + 1e-6)
+        self.assertTrue(trades[0]["position_size_capped"])
 
 
 if __name__ == "__main__":
