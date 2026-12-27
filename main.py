@@ -28,6 +28,7 @@ from market_models import analyze_futures, analyze_spot, analyze_meme_surge, agg
 
 from market_model_backtest import backtest_futures, backtest_spot, backtest_meme
 from source_integrations import source_status, asset_intelligence
+from technical_strategy_lab import run_strategy_lab, MODEL_META, ENSEMBLES
 
 APP_NAME = "AI Crypto Hunter - Multi-Market"
 BUILD_MARKER = "market-regime-leader-impulse-v1-2026-12-27"
@@ -3720,3 +3721,81 @@ async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
             latest = closed[-1]
             prior = [num(x[5]) for x in closed[-21:-1]]
             average = sum(prior) / len(prior) if prior else 0
+
+@app.get("/api/strategy-lab/models")
+async def strategy_lab_models():
+    """Describe the twelve explicit technical-style rule proxies and ensembles."""
+    return {
+        "ok": True,
+        "models": [
+            {"id": key, "name_fa": value[0], "rule_proxy": value[1]}
+            for key, value in MODEL_META.items()
+        ],
+        "ensembles": ENSEMBLES,
+        "execution": "PAPER_ONLY_NO_ORDERS_SENT",
+    }
+
+
+@app.get("/api/strategy-lab/backtest")
+async def strategy_lab_backtest(
+    symbol: str = "BTCUSDT",
+    category: str = "linear",
+    timeframe: str = "5m",
+    limit: int = 1000,
+    risk_usdt: float = 10.0,
+    max_exposure_pct: float = 20.0,
+    fee_rate: float = PAPER_FEE_RATE,
+    slippage_rate: float = PAPER_SLIPPAGE_RATE,
+    atr_mult: float = 1.5,
+    reward_r: float = 2.0,
+    max_hold_bars: int = 24,
+):
+    """Run individual and ensemble paper backtests using closed LBank candles only."""
+    category = str(category).lower().strip()
+    timeframe = str(timeframe).lower().strip()
+    if category not in ("spot", "linear"):
+        raise HTTPException(400, "category must be spot or linear")
+    if timeframe not in ("1m", "5m", "15m", "1h", "4h"):
+        raise HTTPException(400, "timeframe must be one of 1m, 5m, 15m, 1h, 4h")
+    if limit < 180 or limit > 2000:
+        raise HTTPException(400, "limit must be between 180 and 2000")
+    clean_symbol = re.sub(r"[^A-Z0-9]", "", str(symbol).upper())
+    if clean_symbol.endswith("USDT"):
+        clean_symbol = clean_symbol[:-4]
+    if not clean_symbol or len(clean_symbol) > 20:
+        raise HTTPException(400, "invalid symbol")
+    market_symbol = f"{clean_symbol.lower()}_usdt" if category == "spot" else f"{clean_symbol}USDT"
+    timeout = aiohttp.ClientTimeout(total=35, connect=8)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            candles = await fetch_lbank_ohlcv(
+                session, market_symbol, category, timeframe, limit=limit
+            )
+        # The last exchange candle may still be forming; do not allow it into signals or fills.
+        closed_candles = candles[:-1]
+        report = run_strategy_lab(
+            closed_candles, symbol=f"{clean_symbol}/USDT",
+            timeframe=timeframe, risk_usdt=risk_usdt,
+            max_exposure_pct=max_exposure_pct, fee_rate=fee_rate, slippage_rate=slippage_rate,
+            atr_mult=atr_mult, reward_r=reward_r,
+            max_hold_bars=max_hold_bars,
+        )
+        report["data_source"] = "LBank V3 market kline"
+        report["market_category"] = category
+        report["requested_candles"] = limit
+        report["closed_candles_returned"] = len(closed_candles)
+        report["note"] = "تمام مدل‌ها و ترکیب‌ها مستقل و آزمایشی‌اند؛ هیچ سفارشی ارسال نشده است."
+        return report
+    except HTTPException:
+        raise
+    except Exception as err:
+        return {
+            "ok": False,
+            "status": "data_unavailable_or_backtest_failed",
+            "symbol": f"{clean_symbol}/USDT",
+            "category": category,
+            "timeframe": timeframe,
+            "error_type": type(err).__name__,
+            "message": str(err)[:300],
+            "execution": "PAPER_ONLY_NO_ORDERS_SENT",
+        }

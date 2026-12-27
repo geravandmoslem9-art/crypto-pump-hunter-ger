@@ -1,0 +1,30 @@
+name: Technical strategy lab validation
+on:
+  push:
+    branches: [main, "feature/12-technical-style-lab"]
+  pull_request:
+    branches: [main]
+jobs:
+  python-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
+      - name: Compile API and strategy module
+        run: python -m py_compile main.py technical_strategy_lab.py
+      - name: Run strategy lab tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Run real-data LBank paper backtest
+        run: python scripts/run_strategy_lab_live.py
+      - name: Upload real-data comparison report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: technical-strategy-lab-live-report
+          path: strategy_lab_live_report.json
+          if-no-files-found: ignore

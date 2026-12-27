@@ -32,3 +32,14 @@ The API distinguishes connected, key-required, public-feed, public-API, website-
 ## Safety
 
 Backtests and paper trading are simulations only. Signals require independent review; there is no guarantee of profit. API keys must be stored in the hosting provider's secret/environment settings.
+
+
+## Twelve-style technical strategy research lab
+
+- \`GET /api/strategy-lab/models\` — list the 12 technical-style rule proxies and four ensembles.
+- \`GET /api/strategy-lab/backtest?symbol=BTCUSDT&category=linear&timeframe=5m&limit=1000\` — run separate and combined paper backtests on closed LBank candles.
+- Optional parameters: \`risk_usdt\`, \`fee_rate\`, \`slippage_rate\`, \`atr_mult\`, \`reward_r\`, \`max_hold_bars\`.
+
+The lab compares Dow Theory, Elliott Wave, Gann, Wyckoff, ICT, SMC, Harmonic, Fibonacci, Price Action, VSA, NeoWave and a candle-based Market Profile approximation. Ensembles include all-model consensus, smart-money, trend/wave and price/volume.
+
+Important: discretionary schools are represented by explicit rule-based research proxies, not canonical human analysis. Market Profile lacks tick-level volume-at-price/TPO data. Results include a chronological 70/30 split, estimated fees/slippage, ATR stop, R-multiple target and conservative stop-first handling when both stop and target fall inside one candle. The adapter currently uses crypto OHLCV only; forex needs a separate feed. All results are paper-only and do not submit orders.
