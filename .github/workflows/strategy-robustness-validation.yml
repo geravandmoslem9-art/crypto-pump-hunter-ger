@@ -9,7 +9,7 @@ on:
       - "technical_strategy_lab.py"
       - "main.py"
   pull_request:
-    branches: [main]
+    branches: ["main", "feature/12-technical-style-lab"]
 jobs:
   robustness-paper-test:
     runs-on: ubuntu-latest
