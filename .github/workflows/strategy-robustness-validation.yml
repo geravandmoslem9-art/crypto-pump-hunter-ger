@@ -8,6 +8,8 @@ on:
       - ".github/workflows/strategy-robustness-validation.yml"
       - "technical_strategy_lab.py"
       - "main.py"
+  pull_request:
+    branches: [main]
 jobs:
   robustness-paper-test:
     runs-on: ubuntu-latest
