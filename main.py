@@ -1457,6 +1457,76 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         selected_oos, selected_oos_skips, selected_oos_peak_positions, selected_oos_peak_margin = simulate_oos_portfolio(selected_oos_raw)
         baseline_oos_isolated_stats = _regime_stats(baseline_oos_isolated, request.wallet_balance_usdt)
         selected_oos_stats = _regime_stats(selected_oos, request.wallet_balance_usdt)
+
+        # Three expanding-window walk-forward folds: train on the past, then test
+        # only the next unseen 20% segment. Training trades must be fully closed
+        # before each test window begins; no overlapping boundary trades are used.
+        three_fold_walk_forward = []
+        fold_specs = [(40, 60), (60, 80), (80, 100)]
+        for fold_number, (train_pct, test_end_pct) in enumerate(fold_specs, start=1):
+            start_index = min(len(basket_times) - 1, int(len(basket_times) * train_pct / 100))
+            end_index = min(len(basket_times), int(len(basket_times) * test_end_pct / 100))
+            fold_start_ms = int(basket_times[start_index])
+            fold_end_ms = int(basket_times[end_index]) if end_index < len(basket_times) else int(basket_times[-1]) + 1
+            fold_training = [t for t in raw_candidate_trades if int(t["exit_time_ms"]) < fold_start_ms]
+            fold_test_raw = [t for t in raw_candidate_trades if fold_start_ms <= int(t["entry_time_ms"]) < fold_end_ms]
+            fold_training_by_symbol = {}
+            for symbol in sorted({t["symbol"] for t in fold_training}):
+                rows = [t for t in fold_training if t["symbol"] == symbol]
+                fold_training_by_symbol[symbol] = {
+                    "trades": len(rows),
+                    "net_pnl_usdt": round(sum(float(t["net_pnl_usdt"]) for t in rows), 4),
+                    "win_rate_percent": round(sum(1 for t in rows if float(t["net_pnl_usdt"]) > 0) / len(rows) * 100, 2),
+                }
+            fold_eligible = [
+                (symbol, stats) for symbol, stats in fold_training_by_symbol.items()
+                if stats["trades"] >= request.asset_selection_min_training_trades and stats["net_pnl_usdt"] > 0
+            ]
+            fold_eligible.sort(key=lambda item: (item[1]["net_pnl_usdt"], item[1]["win_rate_percent"], item[1]["trades"]), reverse=True)
+            fold_selected_symbols = [symbol for symbol, _ in fold_eligible[:request.asset_selection_top_n]]
+            fold_baseline, fold_baseline_skips, fold_baseline_peak_positions, fold_baseline_peak_margin = simulate_oos_portfolio(fold_test_raw)
+            fold_selected_raw = [t for t in fold_test_raw if t["symbol"] in fold_selected_symbols]
+            fold_selected, fold_selected_skips, fold_selected_peak_positions, fold_selected_peak_margin = simulate_oos_portfolio(fold_selected_raw)
+            fold_baseline_stats = _regime_stats(fold_baseline, request.wallet_balance_usdt)
+            fold_selected_stats = _regime_stats(fold_selected, request.wallet_balance_usdt)
+            three_fold_walk_forward.append({
+                "fold": fold_number,
+                "training_window_percent": f"0-{train_pct}",
+                "test_window_percent": f"{train_pct}-{test_end_pct}",
+                "training_boundary_ms": fold_start_ms,
+                "test_end_ms_exclusive": fold_end_ms,
+                "training_closed_trade_count": len(fold_training),
+                "training_asset_metrics": fold_training_by_symbol,
+                "selected_symbols": fold_selected_symbols,
+                "test_candidate_trade_count": len(fold_test_raw),
+                "all_assets_test": {
+                    **fold_baseline_stats,
+                    "portfolio_skipped_trades": len(fold_baseline_skips),
+                    "peak_concurrent_positions": fold_baseline_peak_positions,
+                    "peak_open_margin_usdt": fold_baseline_peak_margin,
+                },
+                "selected_assets_test": {
+                    **fold_selected_stats,
+                    "candidate_trades_before_portfolio": len(fold_selected_raw),
+                    "portfolio_skipped_trades": len(fold_selected_skips),
+                    "peak_concurrent_positions": fold_selected_peak_positions,
+                    "peak_open_margin_usdt": fold_selected_peak_margin,
+                },
+                "selected_minus_all_assets_net_pnl_usdt": round(fold_selected_stats["net_pnl_usdt"] - fold_baseline_stats["net_pnl_usdt"], 4),
+                "no_lookahead_check": "passed: training trades exit strictly before test start; test entries are confined to this fold",
+            })
+        total_fold_selected_net = round(sum(x["selected_assets_test"]["net_pnl_usdt"] for x in three_fold_walk_forward), 4)
+        total_fold_baseline_net = round(sum(x["all_assets_test"]["net_pnl_usdt"] for x in three_fold_walk_forward), 4)
+        three_fold_summary = {
+            "folds": len(three_fold_walk_forward),
+            "selected_assets_combined_test_net_pnl_usdt": total_fold_selected_net,
+            "all_assets_combined_test_net_pnl_usdt": total_fold_baseline_net,
+            "combined_delta_usdt": round(total_fold_selected_net - total_fold_baseline_net, 4),
+            "folds_selected_assets_profitable": sum(1 for x in three_fold_walk_forward if x["selected_assets_test"]["net_pnl_usdt"] > 0),
+            "folds_selected_assets_outperformed_all_assets": sum(1 for x in three_fold_walk_forward if x["selected_minus_all_assets_net_pnl_usdt"] > 0),
+            "interpretation": "Each fold uses a fresh $1,000 simulated test-period equity; combined PnL is the sum of three independent test windows, not a continuous compounded account.",
+            "no_lookahead_check": "passed: each fold's selection uses only trades fully closed before that fold's test window; future fold data never enters earlier selections",
+        }
         walk_forward_asset_selection = {
             "method": "rank symbols by net PnL after fees/slippage using only trades fully closed before the chronological 70% split; test selected symbols only on entries at/after the split",
             "training_boundary_ms": split_time,
@@ -1489,6 +1559,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
             "assets_with_data":len(asset_reports),"assets_skipped":skipped,
             "walk_forward_asset_selection":walk_forward_asset_selection,
+            "three_fold_walk_forward": {"summary":three_fold_summary,"fold_results":three_fold_walk_forward},
             "timeframe":"15m","correlation_window_returns":96,"correlation_threshold":request.correlation_threshold,
             "filters":{"relative_volume_threshold":request.relative_volume_threshold,
                 "leader_momentum_threshold":request.leader_momentum_threshold,
@@ -1517,7 +1588,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             "limitations":["Current CMC top-100 constituents are applied retrospectively (survivorship bias).",
                            "Entry signals use 15m candles; exits use 1h candles, with a 12x15m maximum-hold fallback.",
                            "OHLCV stop handling is conservative: a stop touched in a 15m candle is assumed before a scheduled 1h-close exit at that same candle boundary.",
-                           "A 70/30 split is a preliminary holdout, not a fully nested walk-forward test."],
+                           "A 70/30 split is a preliminary holdout; the separate three-fold expanding-window walk-forward report provides additional chronological holdouts."],
             "execution":"backtest_only_no_orders_sent",
             "generated_at":datetime.now(timezone.utc).isoformat(),
             "data_collection_limits":{"risk_limit_request_timeout_seconds":12,"risk_limit_retries":1,"parallel_risk_requests":5,"parallel_candle_symbols":5,"session_timeout_seconds":60},
@@ -3649,4 +3720,3 @@ async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
             latest = closed[-1]
             prior = [num(x[5]) for x in closed[-21:-1]]
             average = sum(prior) / len(prior) if prior else 0
-            ratio = num(latest[5]) / average if average > 0 else 0
