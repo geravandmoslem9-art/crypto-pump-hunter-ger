@@ -1,0 +1,36 @@
+name: Strategy robustness paper validation
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/strategy-robustness-validation"]
+    paths:
+      - "scripts/run_strategy_lab_robustness.py"
+      - ".github/workflows/strategy-robustness-validation.yml"
+      - "technical_strategy_lab.py"
+      - "main.py"
+  pull_request:
+    branches: ["main", "feature/12-technical-style-lab"]
+jobs:
+  robustness-paper-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
+      - name: Compile strategy modules
+        run: python -m py_compile main.py technical_strategy_lab.py scripts/run_strategy_lab_robustness.py
+      - name: Run existing strategy tests
+        run: python -m unittest discover -s tests -v
+      - name: Run parameter and cost robustness paper test
+        run: python scripts/run_strategy_lab_robustness.py
+      - name: Upload robustness report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strategy-lab-robustness-report
+          path: strategy_lab_robustness_report.json
+          if-no-files-found: ignore
