@@ -1,0 +1,36 @@
+name: Strategy regime-conditioned paper validation
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/strategy-regime-validation"]
+    paths:
+      - "scripts/run_strategy_lab_regime.py"
+      - ".github/workflows/strategy-regime-validation.yml"
+      - "technical_strategy_lab.py"
+      - "main.py"
+  pull_request:
+    branches: ["feature/strategy-cross-asset-validation"]
+jobs:
+  regime-paper-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
+      - name: Compile strategy modules
+        run: python -m py_compile main.py technical_strategy_lab.py scripts/run_strategy_lab_regime.py
+      - name: Run existing strategy tests
+        run: python -m unittest discover -s tests -v
+      - name: Run regime-conditioned walk-forward paper test
+        run: python scripts/run_strategy_lab_regime.py
+      - name: Upload regime report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strategy-lab-regime-report
+          path: strategy_lab_regime_report.json
+          if-no-files-found: ignore
