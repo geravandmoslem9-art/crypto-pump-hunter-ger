@@ -39,7 +39,7 @@ async def run():
                 closed = candles[:-1]
                 report = run_strategy_lab(
                     closed, symbol=f"{base}/USDT", timeframe=TIMEFRAME,
-                    risk_usdt=10.0, fee_rate=0.0006, slippage_rate=0.0005,
+                    risk_usdt=10.0, max_exposure_pct=20.0, fee_rate=0.0006, slippage_rate=0.0005,
                     atr_mult=1.5, reward_r=2.0, max_hold_bars=24,
                     initial_equity=500.0, detail_limit=1,
                 )
