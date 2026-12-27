@@ -1,11 +1,15 @@
 """Parameter-robustness screen for the 12-style strategy lab. Paper only."""
 import asyncio
 import json
+import os
 import statistics
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 
 import aiohttp
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from main import fetch_lbank_ohlcv
 from technical_strategy_lab import ENSEMBLES, MODEL_META, run_strategy_lab
