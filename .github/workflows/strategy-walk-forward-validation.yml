@@ -1,0 +1,36 @@
+name: Strategy walk-forward paper validation
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/strategy-walk-forward-validation"]
+    paths:
+      - "scripts/run_strategy_lab_walk_forward.py"
+      - ".github/workflows/strategy-walk-forward-validation.yml"
+      - "technical_strategy_lab.py"
+      - "main.py"
+  pull_request:
+    branches: ["feature/strategy-robustness-validation"]
+jobs:
+  walk-forward-paper-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
+      - name: Compile strategy modules
+        run: python -m py_compile main.py technical_strategy_lab.py scripts/run_strategy_lab_walk_forward.py
+      - name: Run existing strategy tests
+        run: python -m unittest discover -s tests -v
+      - name: Run three-fold walk-forward paper test
+        run: python scripts/run_strategy_lab_walk_forward.py
+      - name: Upload walk-forward report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strategy-lab-walk-forward-report
+          path: strategy_lab_walk_forward_report.json
+          if-no-files-found: ignore
