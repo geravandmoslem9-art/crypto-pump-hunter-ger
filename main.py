@@ -1026,6 +1026,8 @@ class MarketRegimeBacktestRequest(BaseModel):
     breakout_window: int = 16
     candle_close_location_threshold: float = 0.70
     min_atr_cost_multiple: float = 0.0
+    asset_selection_min_training_trades: int = 8
+    asset_selection_top_n: int = 6
     leverage_cap: float | None = None
 
 
@@ -1137,6 +1139,10 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         raise HTTPException(400, "candle_close_location_threshold must be between 0.5 and 0.95")
     if not 0 <= request.min_atr_cost_multiple <= 10:
         raise HTTPException(400, "min_atr_cost_multiple must be between 0 and 10")
+    if not 3 <= request.asset_selection_min_training_trades <= 30:
+        raise HTTPException(400, "asset_selection_min_training_trades must be between 3 and 30")
+    if not 1 <= request.asset_selection_top_n <= request.scan_limit:
+        raise HTTPException(400, "asset_selection_top_n must be between 1 and scan_limit")
     if request.leverage_cap is not None and not 1 <= request.leverage_cap <= 100:
         raise HTTPException(400, "leverage_cap must be between 1 and 100")
     try:
@@ -1351,6 +1357,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
         all_trades.sort(key=lambda x:x["entry_time_ms"])
+        raw_candidate_trades = list(all_trades)
         # Recalculate the 20% cross-margin budget from current realized equity at each entry.
         # This prevents the simulator from continuing to allocate $200 after the wallet has drawn down.
         max_open_positions = int((request.wallet_balance_usdt * request.max_margin_fraction) // request.margin_per_trade_usdt)
@@ -1392,6 +1399,89 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             symbol_trades = [t for t in all_trades if t["symbol"] == symbol]
             asset_reports.append({"symbol":symbol,"trades":len(symbol_trades),
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in symbol_trades),4)})
+
+        # Strict chronological asset selection: only trades fully closed before the
+        # 70% boundary can influence selection. Boundary-overlapping trades are ignored.
+        training_trades = [t for t in raw_candidate_trades if int(t["exit_time_ms"]) < split_time]
+        baseline_oos_raw = [t for t in raw_candidate_trades if int(t["entry_time_ms"]) >= split_time]
+        training_by_symbol = {}
+        for symbol in sorted({t["symbol"] for t in training_trades}):
+            rows = [t for t in training_trades if t["symbol"] == symbol]
+            training_by_symbol[symbol] = {
+                "trades": len(rows),
+                "wins": sum(1 for t in rows if float(t["net_pnl_usdt"]) > 0),
+                "net_pnl_usdt": round(sum(float(t["net_pnl_usdt"]) for t in rows), 4),
+                "win_rate_percent": round(sum(1 for t in rows if float(t["net_pnl_usdt"]) > 0) / len(rows) * 100, 2),
+            }
+        eligible_training = [
+            (symbol, stats) for symbol, stats in training_by_symbol.items()
+            if stats["trades"] >= request.asset_selection_min_training_trades
+            and stats["net_pnl_usdt"] > 0
+        ]
+        eligible_training.sort(key=lambda item: (item[1]["net_pnl_usdt"], item[1]["win_rate_percent"], item[1]["trades"]), reverse=True)
+        selected_training_symbols = [symbol for symbol, _ in eligible_training[:request.asset_selection_top_n]]
+
+        def simulate_oos_portfolio(rows):
+            active_rows, accepted_rows, rejected_rows = [], [], []
+            cash_equity = float(request.wallet_balance_usdt)
+            peak_positions, peak_margin = 0, 0.0
+            for candidate in sorted(rows, key=lambda x: int(x["entry_time_ms"])):
+                closing = [x for x in active_rows if int(x["exit_time_ms"]) <= int(candidate["entry_time_ms"])]
+                for closed_row in sorted(closing, key=lambda x: int(x["exit_time_ms"])):
+                    cash_equity += float(closed_row["net_pnl_usdt"])
+                active_rows = [x for x in active_rows if int(x["exit_time_ms"]) > int(candidate["entry_time_ms"])]
+                if cash_equity <= 0:
+                    rejected_rows.append({"symbol": candidate["symbol"], "reason": "wallet_equity_depleted"})
+                    continue
+                dynamic_limit = int((cash_equity * request.max_margin_fraction) // request.margin_per_trade_usdt)
+                if dynamic_limit <= 0 or len(active_rows) >= dynamic_limit:
+                    rejected_rows.append({"symbol": candidate["symbol"], "reason": "dynamic_20_percent_margin_cap"})
+                    continue
+                projected = active_rows + [candidate]
+                projected_stop_equity = cash_equity - len(projected) * request.stop_loss_usdt
+                projected_maintenance = sum(
+                    x["notional_usdt"] * float(x["max_leverage_tier"]["maintenance_margin_rate"])
+                    for x in projected
+                )
+                if projected_stop_equity <= projected_maintenance:
+                    rejected_rows.append({"symbol": candidate["symbol"], "reason": "cross_margin_maintenance_stress"})
+                    continue
+                accepted_rows.append(candidate)
+                active_rows.append(candidate)
+                peak_positions = max(peak_positions, len(active_rows))
+                peak_margin = max(peak_margin, sum(float(x["margin_usdt"]) for x in active_rows))
+            return accepted_rows, rejected_rows, peak_positions, round(peak_margin, 4)
+
+        baseline_oos_isolated, baseline_oos_skips, baseline_oos_peak_positions, baseline_oos_peak_margin = simulate_oos_portfolio(baseline_oos_raw)
+        selected_oos_raw = [t for t in baseline_oos_raw if t["symbol"] in selected_training_symbols]
+        selected_oos, selected_oos_skips, selected_oos_peak_positions, selected_oos_peak_margin = simulate_oos_portfolio(selected_oos_raw)
+        baseline_oos_isolated_stats = _regime_stats(baseline_oos_isolated, request.wallet_balance_usdt)
+        selected_oos_stats = _regime_stats(selected_oos, request.wallet_balance_usdt)
+        walk_forward_asset_selection = {
+            "method": "rank symbols by net PnL after fees/slippage using only trades fully closed before the chronological 70% split; test selected symbols only on entries at/after the split",
+            "training_boundary_ms": split_time,
+            "training_trade_count": len(training_trades),
+            "minimum_training_trades_per_asset": request.asset_selection_min_training_trades,
+            "maximum_selected_assets": request.asset_selection_top_n,
+            "training_asset_metrics": training_by_symbol,
+            "selected_symbols": selected_training_symbols,
+            "selection_note": "Training metrics are signal-level before portfolio caps; OOS comparisons below apply the same portfolio/margin/maintenance constraints from a fresh $1,000 test-period equity.",
+            "baseline_oos_isolated": {
+                **baseline_oos_isolated_stats,
+                "portfolio_skipped_trades": len(baseline_oos_skips),
+                "peak_concurrent_positions": baseline_oos_peak_positions,
+                "peak_open_margin_usdt": baseline_oos_peak_margin,
+            },
+            "selected_assets_oos": {
+                **selected_oos_stats,
+                "candidate_trades_before_portfolio": len(selected_oos_raw),
+                "portfolio_skipped_trades": len(selected_oos_skips),
+                "peak_concurrent_positions": selected_oos_peak_positions,
+                "peak_open_margin_usdt": selected_oos_peak_margin,
+            },
+            "oos_net_pnl_delta_vs_all_assets_usdt": round(selected_oos_stats["net_pnl_usdt"] - baseline_oos_isolated_stats["net_pnl_usdt"], 4),
+            "no_lookahead_check": "passed: selection excludes every training trade whose exit timestamp is not strictly before the split; OOS entries begin at or after the split",
+        }
         return {
             "strategy":"cmc_top100_leader_correlation_15m_with_one_closed_1h_candle_exit_v4",
             "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
