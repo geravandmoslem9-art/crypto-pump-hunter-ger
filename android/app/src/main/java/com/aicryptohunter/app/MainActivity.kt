@@ -1253,7 +1253,7 @@ private fun runMarketModelBacktestLines(baseUrl: String, rawSymbol: String, mode
     return result
 }
 
-private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String): List<String> {
+private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String, modelFilter: String = "all"): List<String> {
     val clean = baseUrl.trim().trimEnd('/')
     require(clean.startsWith("https://")) { "آدرس سرور باید با https:// شروع شود." }
     val raw = symbolInput.trim().uppercase(Locale.US)
@@ -1278,6 +1278,7 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String)
         "ai_hunter_x9" to "AI Hunter X9 • شکار نقدینگی چندعاملی",
     )
     for ((key, label) in variants) {
+        if (modelFilter != "all" && modelFilter != key) continue
         val variant = root.optJSONObject("strategies")?.optJSONObject(key) ?: continue
         val stats = variant.optJSONObject("out_of_sample") ?: JSONObject()
         val pf = stats.opt("profit_factor")
@@ -1918,7 +1919,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم","استراتژی‌ها")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم","استراتژی‌ها","آزمایشگاه مقایسه")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1931,6 +1932,7 @@ private fun HunterScreen() {
     var backtestTimeframe by remember { mutableStateOf("4h") }
     var backtestLimit by remember { mutableIntStateOf(1000) }
     var marketModel by remember { mutableStateOf("futures") }
+    var strategyModel by remember { mutableStateOf("all") }
     var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var volumeWalletInput by remember { mutableStateOf(context.getSharedPreferences(VOLUME_LONG_PREFS, Context.MODE_PRIVATE).getString("wallet_balance", "1000") ?: "1000") }
@@ -2003,6 +2005,7 @@ private fun HunterScreen() {
                         16 -> runMarketModelBacktestLines(backendUrl, backtestSymbol, marketModel)
                         17 -> runVolumeLongCycle(context, volumeWalletInput.toDoubleOrNull() ?: 1000.0)
                         18 -> strategyLibraryLines()
+                        19 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol, strategyModel)
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -2055,8 +2058,8 @@ private fun HunterScreen() {
             }
         }
     }
-    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80),Color(0xFFA78BFA))
-    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀","🧭")
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80),Color(0xFFA78BFA),Color(0xFF2DD4BF))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀","🧭","⚖️")
     Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
@@ -2083,7 +2086,8 @@ private fun HunterScreen() {
                         "صرافی و منابع داده" to listOf(7,8,12),
                         "آزمایش و ارزیابی" to listOf(16,15,11),
                         "مدیریت موقعیت" to listOf(17),
-                        "استراتژی‌ها" to listOf(18)
+                        "استراتژی‌ها" to listOf(18),
+                        "آزمایش و مقایسه" to listOf(19)
                     )
                     menuGroups.forEach { group ->
                         Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
@@ -2107,6 +2111,7 @@ private fun HunterScreen() {
                                                 0 -> "سیگنال و قراردادهای دائمی"
                                                 16 -> "آزمون سه موتور فیوچرز، اسپات و میم‌کوین"
                                                 18 -> "کتابخانه روش‌های تحلیل و معامله"
+                                                19 -> "مقایسه نتایج پنج مدل بک‌تست"
                                                 1 -> "بازار نقدی و فرصت‌ها"
                                                 2,3,4,5 -> "رصد خبر و رویدادهای اثرگذار"
                                                 6 -> "جریان معاملات بزرگ"
@@ -2271,6 +2276,28 @@ private fun HunterScreen() {
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary)
         }
+        if (tab == 19) {
+            OutlinedTextField(value=backtestSymbol,onValueChange={backtestSymbol=it.uppercase(Locale.US)},
+                modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,
+                label={Text("نماد فیوچرز؛ مثل BTC، ETH یا SOLUSDT")})
+            Text("مدل مورد آزمایش",Modifier.padding(start=14.dp,top=8.dp),color=Color(0xFF2DD4BF),fontWeight=FontWeight.Bold)
+            Column(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                listOf("all" to "مقایسه همه مدل‌ها","adaptive_hybrid" to "ترکیبی تطبیقی روند/شکست","raschke_pullback" to "پولبک EMA20 رشکه","donchian_breakout" to "شکست کانال دانچیان","elder_impulse" to "ایمپالس الدر","ai_hunter_x9" to "AI Hunter X9 • شکار نقدینگی").forEach { (key,label) ->
+                    FilterChip(selected=strategyModel==key,onClick={strategyModel=key;lines=emptyList()},label={Text(label)})
+                }
+            }
+            Card(Modifier.fillMaxWidth().padding(12.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF142238)),shape=RoundedCornerShape(15.dp)) {
+                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    Text("معیارهای ارزیابی",color=Color(0xFF2DD4BF),fontWeight=FontWeight.Bold)
+                    Text("نرخ برد • سود خالص پس از کارمزد و لغزش • Profit Factor • افت سرمایه • امید ریاضی • آزمون خارج از نمونه و پایداری در چند بخش زمانی",color=Color.White,style=MaterialTheme.typography.bodySmall)
+                    Text("داده ۱، ۵ و ۱۵ دقیقه LBank • ریسک فرضی ۱۵ USDT • فقط بک‌تست، بدون سفارش واقعی",color=Color(0xFFFBBF24),style=MaterialTheme.typography.labelSmall)
+                }
+            }
+            Button(onClick={lines=emptyList();refresh()},enabled=!busy,modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp)) {
+                Text(if(busy) "در حال آزمایش..." else if(strategyModel=="all") "مقایسه همه استراتژی‌ها" else "آزمایش استراتژی انتخاب‌شده")
+            }
+            Text("در حالت انتخاب یک مدل، سرور همان مجموعه آزمون مشترک را اجرا می‌کند و فقط نتیجه مدل انتخاب‌شده نمایش داده می‌شود. برای رتبه‌بندی همه مدل‌ها «مقایسه همه مدل‌ها» را انتخاب کن.",Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+        }
         if (tab == 17) {
             val wallet=volumeWalletInput.toDoubleOrNull()?:0.0
             val maxPositions=if(wallet>0.0)(wallet*0.20/20.0).toInt() else 0
@@ -2396,6 +2423,7 @@ private fun HunterScreen() {
                         16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
                          17 -> "پایش آزمایشی لانگ: جهش حجم، پولبک ۳۰ تا ۶۰٪، تأیید برگشت در ۵ دقیقه و خروج با دو کندل یک‌ساعته کم‌حجم."
                         18 -> "فهرست استراتژی‌های روند، شکست، پولبک، حجم، نهنگ، مشتقات، خبر و میم‌کوین."
+                        19 -> "مقایسه پنج مدل فیوچرز روی داده تاریخی LBank و آزمون خارج از نمونه."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
@@ -2425,7 +2453,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,9,14,10,11,13,15,16,18).forEach { i ->
+            listOf(0,1,9,14,10,11,13,15,16,18,19).forEach { i ->
                 NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else if(i==16) "بک‌تست AI" else tabs[i],maxLines=1)})
             }
         }
