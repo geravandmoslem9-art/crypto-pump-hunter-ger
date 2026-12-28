@@ -2075,8 +2075,8 @@ async def paper_account(account_id: str):
 
 @app.get("/api/signals")
 async def signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
-    if risk_usdt <= 0 or risk_usdt > 5:
-        raise HTTPException(400, "risk_usdt must be between 0 and 5 USDT")
+    if risk_usdt <= 0 or risk_usdt > 15:
+        raise HTTPException(400, "risk_usdt must be between 0 and 15 USDT")
     try:
         ex = await get_exchange()
         markets = ex.markets or {}
@@ -2249,8 +2249,8 @@ async def spot_markets(limit: int = 50):
 
 @app.get("/api/spot/signals")
 async def spot_signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
-    if risk_usdt <= 0 or risk_usdt > 5:
-        raise HTTPException(400, "risk_usdt must be between 0 and 5 USDT")
+    if risk_usdt <= 0 or risk_usdt > 15:
+        raise HTTPException(400, "risk_usdt must be between 0 and 15 USDT")
     timeout = aiohttp.ClientTimeout(total=25)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -2298,8 +2298,8 @@ async def spot_signals(risk_usdt: float = RISK_USDT_DEFAULT, limit: int = 20):
 async def combined_opportunities(risk_usdt: float = RISK_USDT_DEFAULT,
                                  markets: int = 10, limit: int = 20):
     """Combine independent spot/futures multi-timeframe signals with sampled large-trade flow."""
-    if risk_usdt <= 0 or risk_usdt > 5:
-        raise HTTPException(400, "risk_usdt must be between 0 and 5 USDT")
+    if risk_usdt <= 0 or risk_usdt > 15:
+        raise HTTPException(400, "risk_usdt must be between 0 and 15 USDT")
     if markets < 5 or markets > 30:
         raise HTTPException(400, "markets must be between 5 and 30")
     if limit < 1 or limit > 50:
