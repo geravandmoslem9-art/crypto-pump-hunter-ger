@@ -1614,8 +1614,23 @@ private fun categorizedNewsLines(label: String, articles: List<Article>): List<S
 private fun articleMatches(article: Article, terms: List<String>): Boolean =
     terms.any { term -> article.text.contains(term, ignoreCase = true) }
 
-
-
+private fun strategyLibraryLines(): List<String> = listOf(
+    "کتابخانه استراتژی‌ها • راهنمای انتخاب و آزمایش",
+    "این بخش فهرست روش‌های معاملاتی را معرفی می‌کند؛ نمایش یک روش به معنی فعال‌بودن یا سودده‌بودن آن نیست. هر روش باید با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه ارزیابی شود.",
+    "۱) تعقیب روند (Trend Following)\nبازار: اسپات و فیوچرز • تایم‌فریم: ۱۵دقیقه تا ۴ساعت\nمنطق: هم‌جهتی EMA20 و EMA50، شیب EMA200 و ADX؛ ورود فقط پس از تثبیت روند و خروج با شکست ساختار یا حدضرر.\nریسک: در بازار خنثی سیگنال‌های کاذب زیاد می‌شود.",
+    "۲) شکست مقاومت/حمایت (Breakout)\nبازار: اسپات و فیوچرز • تایم‌فریم: ۵دقیقه تا ۴ساعت\nمنطق: بسته‌شدن کندل بیرون محدوده با حجم بالاتر از میانگین؛ ترجیحاً ورود پس از retest سطح شکسته‌شده.\nریسک: شکست جعلی؛ ورود روی سایه کندل ممنوع.",
+    "۳) پولبک در روند (Pullback / Retest)\nبازار: اسپات و فیوچرز • تایم‌فریم: ۵دقیقه و ۱۵دقیقه\nمنطق: ابتدا روند و حرکت معتبر، سپس اصلاح کم‌حجم به حمایت/مقاومت یا VWAP و ورود پس از کندل تأیید.\nریسک: اصلاح ممکن است به برگشت کامل روند تبدیل شود.",
+    "۴) جهش حجم و بازگشت (Volume Spike + Reversal)\nبازار: آلت‌کوین و میم‌کوین فیوچرز • تایم‌فریم: ۱۵دقیقه/۵دقیقه\nمنطق: حجم غیرعادی و حرکت اولیه، انتظار برای پولبک کنترل‌شده و تأیید برگشت؛ همین ایده در اسکنر پولبک حجم برنامه به‌صورت آزمایشی پیاده شده است.\nریسک: نقدشوندگی کم، اسلیپیج و پامپ‌ودامپ.",
+    "۵) بازگشت به میانگین (Mean Reversion)\nبازار: بیشتر بازارهای نقدشونده • تایم‌فریم: ۵دقیقه تا ۱ساعت\nمنطق: فاصله غیرعادی از VWAP/باند بولینگر همراه با ضعف مومنتوم؛ ورود فقط پس از نشانه برگشت.\nریسک: در روندهای قدرتمند، قیمت می‌تواند مدت زیادی در ناحیه افراطی بماند.",
+    "۶) فشردگی و انبساط نوسان (Bollinger Squeeze)\nبازار: اسپات و فیوچرز • تایم‌فریم: ۱۵دقیقه تا ۴ساعت\nمنطق: کاهش پهنای باند و سپس شکست همراه حجم؛ جهت معامله را شکست معتبر تعیین می‌کند.\nریسک: فشردگی به‌تنهایی جهت حرکت را پیش‌بینی نمی‌کند.",
+    "۷) واگرایی RSI/MACD\nبازار: اسپات و فیوچرز • تایم‌فریم: ۱۵دقیقه تا ۴ساعت\nمنطق: اختلاف سقف/کف قیمت با مومنتوم؛ فقط با تأیید ساختار قیمت یا شکست خط روند وارد شو.\nریسک: واگرایی می‌تواند چندین بار در خلاف جهت روند باقی بماند.",
+    "۸) جریان سفارش و معاملات بزرگ (Order Flow / Large Trades)\nبازار: عمدتاً فیوچرز • تایم‌فریم: لحظه‌ای تا ۱۵دقیقه\nمنطق: مقایسه فشار خرید و فروش، حجم معاملات بزرگ و واکنش قیمت در سطوح مهم.\nریسک: نمونه معاملات قابل مشاهده الزاماً هویت نهنگ یا کل جریان بازار را نشان نمی‌دهد.",
+    "۹) مشتقات و ازدحام موقعیت‌ها (Open Interest / Funding)\nبازار: فیوچرز • تایم‌فریم: ۵دقیقه تا ۴ساعت\nمنطق: ترکیب تغییر OI، قیمت، فاندینگ و لیکوییدیشن برای تشخیص ازدحام لانگ/شورت؛ به‌تنهایی جهت قطعی نمی‌دهد.\nریسک: داده OI و فاندینگ ممکن است ناقص یا با تأخیر باشد.",
+    "۱۰) معامله بر اساس خبر و رویداد (News Catalyst)\nبازار: BTC، آلت‌کوین و میم‌کوین • افق: ۵دقیقه تا ۲۴ساعت\nمنطق: راستی‌آزمایی منبع، تشخیص دارایی‌های متأثر، سنجش مثبت/منفی/خنثی بودن اثر و مقایسه واکنش واقعی بازار با انتظار.\nریسک: خبر ممکن است از قبل در قیمت لحاظ شده باشد یا شایعه باشد.",
+    "۱۱) مومنتوم میم‌کوین و توکن تازه (Meme Momentum)\nبازار: توکن‌های پرنوسان • تایم‌فریم: ۱دقیقه تا ۱۵دقیقه\nمنطق: رشد حجم و نقدشوندگی، شتاب قیمت، توزیع معاملات و بررسی امنیت/نقدینگی قرارداد؛ ورود بعد از تثبیت یا پولبک.\nریسک: دستکاری، نقدینگی خروج ناکافی، قرارداد مخرب و لغزش شدید.",
+    "۱۲) شبکه‌ای/پله‌ای (Grid) و خرید پله‌ای (DCA)\nبازار: عمدتاً اسپات و بازار رنج • افق: چندساعته تا چندروزه\nمنطق: تقسیم ورود و خروج به پله‌های ازپیش‌تعریف‌شده؛ فقط در محدوده و با سقف سرمایه مشخص.\nریسک: در روند یک‌طرفه می‌تواند موجودی را در زیان انباشته کند.",
+    "وضعیت اجرا: روش‌های بالا در این صفحه معرفی شده‌اند. تنها مدل‌هایی که در بخش آزمایشگاه/بک‌تست انتخاب و واقعاً اجرا می‌شوند، نتیجه قابل‌اندازه‌گیری دارند. تا زمان اثبات با بک‌تست و Paper Trading، هیچ‌کدام مجوز معامله واقعی نیستند."
+)
 
 private const val VOLUME_LONG_PREFS = "volume_long_strategy_v1"
 private const val VOLUME_LONG_NOTIONAL_USDT = 20.0
@@ -1903,7 +1918,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم","استراتژی‌ها")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1987,6 +2002,7 @@ private fun HunterScreen() {
                         15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)
                         16 -> runMarketModelBacktestLines(backendUrl, backtestSymbol, marketModel)
                         17 -> runVolumeLongCycle(context, volumeWalletInput.toDoubleOrNull() ?: 1000.0)
+                        18 -> strategyLibraryLines()
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -2039,8 +2055,8 @@ private fun HunterScreen() {
             }
         }
     }
-    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80))
-    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀")
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80),Color(0xFFA78BFA))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀","🧭")
     Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
@@ -2066,7 +2082,8 @@ private fun HunterScreen() {
                         "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
                         "صرافی و منابع داده" to listOf(7,8,12),
                         "آزمایش و ارزیابی" to listOf(16,15,11),
-                        "مدیریت موقعیت" to listOf(17)
+                        "مدیریت موقعیت" to listOf(17),
+                        "استراتژی‌ها" to listOf(18)
                     )
                     menuGroups.forEach { group ->
                         Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
@@ -2089,6 +2106,7 @@ private fun HunterScreen() {
                                             Text(when(i) {
                                                 0 -> "سیگنال و قراردادهای دائمی"
                                                 16 -> "آزمون سه موتور فیوچرز، اسپات و میم‌کوین"
+                                                18 -> "کتابخانه روش‌های تحلیل و معامله"
                                                 1 -> "بازار نقدی و فرصت‌ها"
                                                 2,3,4,5 -> "رصد خبر و رویدادهای اثرگذار"
                                                 6 -> "جریان معاملات بزرگ"
@@ -2377,6 +2395,7 @@ private fun HunterScreen() {
                         15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."
                         16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
                          17 -> "پایش آزمایشی لانگ: جهش حجم، پولبک ۳۰ تا ۶۰٪، تأیید برگشت در ۵ دقیقه و خروج با دو کندل یک‌ساعته کم‌حجم."
+                        18 -> "فهرست استراتژی‌های روند، شکست، پولبک، حجم، نهنگ، مشتقات، خبر و میم‌کوین."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
@@ -2406,7 +2425,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,9,14,10,11,13,15,16).forEach { i ->
+            listOf(0,1,9,14,10,11,13,15,16,18).forEach { i ->
                 NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else if(i==16) "بک‌تست AI" else tabs[i],maxLines=1)})
             }
         }
