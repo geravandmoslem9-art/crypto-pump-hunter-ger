@@ -1621,8 +1621,8 @@ private const val VOLUME_LONG_PREFS = "volume_long_strategy_v1"
 private const val VOLUME_LONG_NOTIONAL_USDT = 20.0
 private const val VOLUME_LONG_MAX_EXPOSURE_FRACTION = 0.20
 private const val VOLUME_LONG_ENTRY_VOLUME_RATIO = 2.0
-private const val VOLUME_LONG_PULLBACK_MIN_RETRACE = 0.30
-private const val VOLUME_LONG_PULLBACK_MAX_RETRACE = 0.60
+private const val VOLUME_LONG_PULLBACK_MIN_RETRACE = 0.15
+private const val VOLUME_LONG_PULLBACK_MAX_RETRACE = 0.45
 private const val VOLUME_LONG_PULLBACK_VOLUME_MAX_RATIO = 0.90
 private const val VOLUME_LONG_LOW_VOLUME_RATIO = 1.0
 private const val VOLUME_LONG_STOP_LOSS_USDT = 20.0
@@ -1710,27 +1710,31 @@ private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
             val impulse=best?:continue
             val peakTime=m15[impulse.peakIndex].time
 
-            // Wait for a 30%-60% retracement from the whole multi-candle impulse peak to its base.
-            val afterPeak=m5.filter{it.time>peakTime}.takeLast(12)
-            if(afterPeak.size<3)continue
-            val confirmation=afterPeak.last()
-            val pullbackBars=afterPeak.dropLast(1)
-            val pullbackLow=pullbackBars.minOf{it.low}
-            if(pullbackLow<=impulse.baseLow)continue
-            val retracement=(impulse.peak-pullbackLow)/impulse.range
-            if(retracement !in VOLUME_LONG_PULLBACK_MIN_RETRACE..VOLUME_LONG_PULLBACK_MAX_RETRACE)continue
+            // Earlier entry: accept a shallower 15%-45% pullback, but only within 6 closed 5m bars.
+            // This prevents waiting through a deep retracement or entering after a stale impulse.
+            val afterPeak=m5.filter{it.time>peakTime}.take(7)
+            if(afterPeak.size<2||afterPeak.size>6)continue
 
-            // Compare 5m pullback volume with the preceding 20 closed 5m candles, not 15m volume.
+            // Use the first valid green reversal candle, not an arbitrary later candle.
             val baseline5=m5.filter{it.time<=peakTime}.takeLast(20).map{it.volume}.average()
-            val pullbackVolume=pullbackBars.map{it.volume}.average()
-            if(baseline5<=0.0||pullbackVolume>=baseline5*VOLUME_LONG_PULLBACK_VOLUME_MAX_RATIO)continue
-
-            // Enter only after a fully closed green 5m candle closes above the previous 5m high.
-            val previous=afterPeak[afterPeak.lastIndex-1]
-            val confirmed=confirmation.close>confirmation.open&&confirmation.close>previous.high
-            if(!confirmed||confirmation.close<=0.0)continue
-
-            found+=VolumeLongCandidate(symbol,confirmation.close,impulse.volumeRatio,retracement,h1.last().time)
+            if(baseline5<=0.0)continue
+            var candidate:VolumeLongCandidate?=null
+            for(confirmIndex in 1 until afterPeak.size){
+                val confirmation=afterPeak[confirmIndex]
+                val pullbackBars=afterPeak.subList(0,confirmIndex)
+                val pullbackLow=pullbackBars.minOf{it.low}
+                if(pullbackLow<=impulse.baseLow)continue
+                val retracement=(impulse.peak-pullbackLow)/impulse.range
+                if(retracement !in VOLUME_LONG_PULLBACK_MIN_RETRACE..VOLUME_LONG_PULLBACK_MAX_RETRACE)continue
+                val pullbackVolume=pullbackBars.map{it.volume}.average()
+                if(pullbackVolume>=baseline5*VOLUME_LONG_PULLBACK_VOLUME_MAX_RATIO)continue
+                val previous=afterPeak[confirmIndex-1]
+                val confirmed=confirmation.close>confirmation.open&&confirmation.close>previous.high
+                if(!confirmed||confirmation.close<=0.0)continue
+                candidate=VolumeLongCandidate(symbol,confirmation.close,impulse.volumeRatio,retracement,h1.last().time)
+                break
+            }
+            if(candidate!=null)found+=candidate
         }catch(_:Exception){/* unavailable data is not an entry signal */}
     }
     return found.sortedByDescending{it.volumeRatio}
@@ -1781,7 +1785,7 @@ private fun runVolumeLongCycle(context:Context,walletBalance:Double):List<String
         "موجودی مبنا: ${usd(walletBalance)} • سقف درگیری ۲۰٪: ${usd(walletBalance*0.20)}",
         "حداکثر موقعیت‌ها: $maxPositions × ۲۰ دلار • باز: ${opened.size} • ظرفیت باقی‌مانده: ${(maxPositions-opened.size).coerceAtLeast(0)}",
         "ارزش موقعیت‌های باز: ${usd(used)} • سود/زیان تحقق‌یافته: ${usd(pnl)}",
-        "ورود: جهش پیوسته ۲ تا ۶ کندل بسته‌شده ۱۵دقیقه‌ای با رشد حداقل ۰٫۶٪ و میانگین حجم حداقل ۱٫۵ برابر ۲۰ کندل قبل؛ سپس اصلاح ۳۰ تا ۶۰٪ کل حرکت با حجم ۵دقیقه‌ای کمتر از ۹۰٪ میانگین ۲۰ کندل قبل؛ ورود فقط پس از کندل سبز بسته‌شده ۵دقیقه‌ای که سقف کندل قبلی را بشکند.",
+        "ورود: جهش پیوسته ۲ تا ۶ کندل بسته‌شده ۱۵دقیقه‌ای با رشد حداقل ۰٫۶٪ و میانگین حجم حداقل ۱٫۵ برابر ۲۰ کندل قبل؛ سپس اصلاح سریع ۱۵ تا ۴۵٪ کل حرکت با حجم ۵دقیقه‌ای کمتر از ۹۰٪ میانگین ۲۰ کندل قبل؛ ورود فقط پس از کندل سبز بسته‌شده ۵دقیقه‌ای که سقف کندل قبلی را بشکند.",
         "خروج: دو کندل کامل یک‌ساعته متوالی با حجم کمتر از میانگین ۲۰ کندل قبلی؛ با بازگشت حجم، شمارش صفر می‌شود. قراردادهای سهام، کالا و میم‌کوین حذف‌اند.",
         "حد زیان هر موقعیت ۲۰ دلار ناخالص (۱۰۰٪ ارزش موقعیت) • شبیه‌سازی بدون اهرم • کارمزد جداگانه.",
         "فقط حساب آزمایشی؛ هیچ سفارش واقعی به LBank ارسال نمی‌شود."
@@ -2262,7 +2266,7 @@ private fun HunterScreen() {
             Card(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF142238)),shape=RoundedCornerShape(16.dp)){
                 Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
                     Text("لانگ هوشمند حجم • فقط آزمایشی",color=Color(0xFF4ADE80),fontWeight=FontWeight.Bold)
-                    Text("ورود: جهش ۱۵دقیقه‌ای با حجم ≥۲ برابر؛ انتظار پولبک ۳۰ تا ۶۰٪ با افت حجم؛ سپس تأیید کندل سبز ۵دقیقه‌ای.",color=Color.White)
+                    Text("ورود: جهش ۱۵دقیقه‌ای با حجم ≥۲ برابر؛ انتظار پولبک سریع ۱۵ تا ۴۵٪ حداکثر در ۶ کندل ۵دقیقه‌ای با افت حجم؛ سپس تأیید کندل سبز ۵دقیقه‌ای.",color=Color.White)
                     Text("خروج پس از دو کندل کامل یک‌ساعته کم‌حجم؛ اگر حجم برگردد شمارش صفر می‌شود.",color=Color.White)
                     Text("هر موقعیت ۲۰ دلار • حداکثر درگیری ۲۰٪ موجودی • حد زیان هر موقعیت ۲۰ دلار ناخالص.",color=Color(0xFFFBBF24))
                 }
