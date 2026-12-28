@@ -1680,47 +1680,57 @@ private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
             val m5=loadCandles(symbol,"5m","linear")
             val h1=loadCandles(symbol,"1h","linear")
             // All candle lists contain fully closed candles only.
-            if(m15.size<22||m5.size<22||h1.size<22)continue
+            if(m15.size<25||m5.size<25||h1.size<22)continue
 
-            // Find the latest recent 15m impulse candle with >=2x its preceding 20-candle volume.
-            val firstIndex=(m15.size-5).coerceAtLeast(20)
-            var impulseIndex=-1
-            var impulseRatio=0.0
-            for(i in m15.lastIndex downTo firstIndex){
-                val candle=m15[i]
-                val baseline=m15.subList(i-20,i).map{it.volume}.average()
-                val ratio=if(baseline>0.0)candle.volume/baseline else 0.0
-                if(candle.close>candle.open&&candle.open>0.0&&ratio>=VOLUME_LONG_ENTRY_VOLUME_RATIO&&candle.high>candle.low){
-                    impulseIndex=i
-                    impulseRatio=ratio
-                    break
+            // Detect a multi-candle impulse (2-6 consecutive 15m candles), not just one green candle.
+            // The final or penultimate candle must make the impulse high; the move must be >=0.6%.
+            data class Impulse(val startIndex:Int,val endIndex:Int,val peakIndex:Int,val baseLow:Double,val peak:Double,val range:Double,val volumeRatio:Double)
+            var best:Impulse?=null
+            val earliest=(m15.lastIndex-12).coerceAtLeast(20)
+            for(endIndex in m15.lastIndex downTo earliest){
+                for(length in 2..6){
+                    val startIndex=endIndex-length+1
+                    if(startIndex<20)continue
+                    val bars=m15.subList(startIndex,endIndex+1)
+                    val peakIndex=startIndex+bars.indices.maxByOrNull{bars[it].high}!!
+                    if(peakIndex<endIndex-1)continue
+                    val baseLow=bars.take((peakIndex-startIndex).coerceAtLeast(1)).minOf{it.low}
+                    val peak=m15[peakIndex].high
+                    val range=peak-baseLow
+                    if(baseLow<=0.0||range/baseLow<0.006)continue
+                    val baseline=m15.subList(startIndex-20,startIndex).map{it.volume}.average()
+                    val impulseVolume=bars.map{it.volume}.average()
+                    val ratio=if(baseline>0.0)impulseVolume/baseline else 0.0
+                    if(ratio<1.5)continue
+                    val candidate=Impulse(startIndex,endIndex,peakIndex,baseLow,peak,range,ratio)
+                    if(best==null||candidate.endIndex>best!!.endIndex||
+                        (candidate.endIndex==best!!.endIndex&&candidate.range/candidate.baseLow>best!!.range/best!!.baseLow))best=candidate
                 }
             }
-            if(impulseIndex<0)continue
-            val impulse=m15[impulseIndex]
-            val range=impulse.high-impulse.low
-            if(range<=0.0)continue
+            val impulse=best?:continue
+            val peakTime=m15[impulse.peakIndex].time
 
-            // Wait for a 30%-60% retracement of the impulse range, with pullback volume contracting.
-            val afterImpulse=m5.filter{it.time>impulse.time}.takeLast(12)
-            if(afterImpulse.size<3)continue
-            val confirmation=afterImpulse.last()
-            val pullbackBars=afterImpulse.dropLast(1)
+            // Wait for a 30%-60% retracement from the whole multi-candle impulse peak to its base.
+            val afterPeak=m5.filter{it.time>peakTime}.takeLast(12)
+            if(afterPeak.size<3)continue
+            val confirmation=afterPeak.last()
+            val pullbackBars=afterPeak.dropLast(1)
             val pullbackLow=pullbackBars.minOf{it.low}
-            if(pullbackLow<=impulse.low)continue
-            val retracement=(impulse.high-pullbackLow)/range
+            if(pullbackLow<=impulse.baseLow)continue
+            val retracement=(impulse.peak-pullbackLow)/impulse.range
             if(retracement !in VOLUME_LONG_PULLBACK_MIN_RETRACE..VOLUME_LONG_PULLBACK_MAX_RETRACE)continue
 
-            val baseline5=m5.filter{it.time<=impulse.time}.takeLast(20).map{it.volume}.average()
+            // Compare 5m pullback volume with the preceding 20 closed 5m candles, not 15m volume.
+            val baseline5=m5.filter{it.time<=peakTime}.takeLast(20).map{it.volume}.average()
             val pullbackVolume=pullbackBars.map{it.volume}.average()
             if(baseline5<=0.0||pullbackVolume>=baseline5*VOLUME_LONG_PULLBACK_VOLUME_MAX_RATIO)continue
 
             // Enter only after a fully closed green 5m candle closes above the previous 5m high.
-            val previous=afterImpulse[afterImpulse.lastIndex-1]
+            val previous=afterPeak[afterPeak.lastIndex-1]
             val confirmed=confirmation.close>confirmation.open&&confirmation.close>previous.high
             if(!confirmed||confirmation.close<=0.0)continue
 
-            found+=VolumeLongCandidate(symbol,confirmation.close,impulseRatio,retracement,h1.last().time)
+            found+=VolumeLongCandidate(symbol,confirmation.close,impulse.volumeRatio,retracement,h1.last().time)
         }catch(_:Exception){/* unavailable data is not an entry signal */}
     }
     return found.sortedByDescending{it.volumeRatio}
