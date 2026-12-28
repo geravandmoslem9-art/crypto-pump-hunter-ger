@@ -1026,6 +1026,7 @@ class MarketRegimeBacktestRequest(BaseModel):
     breakout_window: int = 16
     candle_close_location_threshold: float = 0.70
     min_atr_cost_multiple: float = 0.0
+    exit_confirmation_candles: int = 1
     asset_selection_min_training_trades: int = 8
     asset_selection_top_n: int = 10
     leverage_cap: float | None = 5.0
@@ -1139,6 +1140,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         raise HTTPException(400, "candle_close_location_threshold must be between 0.5 and 0.95")
     if not 0 <= request.min_atr_cost_multiple <= 10:
         raise HTTPException(400, "min_atr_cost_multiple must be between 0 and 10")
+    if not 1 <= request.exit_confirmation_candles <= 3:
+        raise HTTPException(400, "exit_confirmation_candles must be between 1 and 3")
     if not 3 <= request.asset_selection_min_training_trades <= 30:
         raise HTTPException(400, "asset_selection_min_training_trades must be between 3 and 30")
     if not 1 <= request.asset_selection_top_n <= request.scan_limit:
@@ -1309,10 +1312,17 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 eligible_hours=[h for h in hourly_rows if int(h[0])>=first_full_hour]
                 hourly_exit_time=None
                 hourly_exit_price=None
+                aligned_hour_count=0
+                previous_hour_open=None
                 for hour in eligible_hours:
+                    hour_open=int(hour[0])
+                    if previous_hour_open is not None and hour_open != previous_hour_open+3600000:
+                        aligned_hour_count=0
                     aligned=(float(hour[4])>float(hour[1])) if direction=="LONG" else (float(hour[4])<float(hour[1]))
-                    if aligned:
-                        hourly_exit_time=int(hour[0])+3600000
+                    aligned_hour_count=aligned_hour_count+1 if aligned else 0
+                    previous_hour_open=hour_open
+                    if aligned_hour_count >= request.exit_confirmation_candles:
+                        hourly_exit_time=hour_open+3600000
                         hourly_exit_price=float(hour[4])
                         break
                 # Retain the former 12x15m maximum-hold as a safety fallback if no 1h pair forms.
@@ -1582,7 +1592,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "candle_close_location_threshold":request.candle_close_location_threshold,
                 "min_atr_cost_multiple":request.min_atr_cost_multiple},
             "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; enter at next 15m candle open without 1h pre-entry confirmation",
-            "exit_rules":f"gross stop-loss of ${request.stop_loss_usdt:g} per trade excluding fees/slippage; otherwise exit at the close of the first fully closed 1h candle after entry that closes in trade direction; 12x15m max-hold fallback remains active",
+            "exit_rules":f"gross stop-loss of ${request.stop_loss_usdt:g} per trade excluding fees/slippage; otherwise exit after {request.exit_confirmation_candles} consecutive fully closed 1h candles in trade direction; 12x15m max-hold fallback remains active",
+            "exit_confirmation_candles":request.exit_confirmation_candles,
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
@@ -1591,7 +1602,8 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "peak_open_margin_usdt":round(peak_open_margin,4),"portfolio_skipped_trades":len(skipped_portfolio),
                 "ending_equity_usdt":round(request.wallet_balance_usdt + sum(t["net_pnl_usdt"] for t in all_trades),4),
                 "stop_loss_gross_usdt_per_trade_excluding_costs":request.stop_loss_usdt,
-                "take_profit_rule":"one_fully_closed_1h_candle_in_trade_direction",
+                "take_profit_rule":f"{request.exit_confirmation_candles}_consecutive_fully_closed_1h_candles_in_trade_direction",
+                "exit_confirmation_candles":request.exit_confirmation_candles,
                 "max_hold_fallback_15m_bars":12,"leverage_cap":request.leverage_cap,"margin_mode":"CROSS_SIMULATION"},
             "leverage_source":"LBank V3 public market/risk-limit maxLeverage and maintenanceMargin tiers",
             "fee_rate_each_side":request.fee_rate,"slippage_rate_each_side":request.slippage_rate,
