@@ -1641,26 +1641,49 @@ private fun writeVolumeLongTrades(context:Context,trades:List<JSONObject>){
 }
 private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
     val instruments=fetchMarketInstruments("linear")
+    // Only crypto altcoins: exclude Bitcoin, known meme coins, tokenized equities and commodities.
+    val memeCoins=setOf(
+        "DOGE","SHIB","PEPE","FLOKI","BONK","WIF","BRETT","BOME","MEME","TURBO","MOG","MEW",
+        "POPCAT","NEIRO","BABYDOGE","BABYDOGE","LUNC","ELON","SAMO","MYRO","PONKE","SLERF",
+        "COQ","CAT","WHY","WOJAK","DEGEN","ANDY","PENG","GIGA","FWOG","GOAT","PNUT","ACT",
+        "CHILLGUY","MOODENG","HIPPO","TRUMP","MAGA","FARTCOIN","USELESS","BAN","CHEEMS"
+    )
+    val nonCryptoAssets=setOf(
+        "BTC","TSLA","AAPL","AMZN","META","MSFT","NVDA","GOOGL","GOOG","COIN","MSTR","HOOD",
+        "NFLX","AMD","INTC","BABA","ORCL","PLTR","TSM","AVGO","CRM","DIS","NKE","BA","JPM",
+        "GOLD","SILVER","XAU","XAG","XAUT","PAXG","XBR","XTI","OIL","BRENT","WTI","USO",
+        "SPX","NDX","US30","NAS100","DJI","QQQ","SPY","GLD","SLV","COPPER","HG"
+    )
+    fun excludedBase(raw:String):Boolean{
+        val base=raw.uppercase(Locale.US).trim()
+        val normalized=base.removePrefix("1000").removePrefix("10000")
+        return base in nonCryptoAssets || normalized in memeCoins ||
+            base.startsWith("STOCK") || base.startsWith("XAU") || base.startsWith("XAG")
+    }
     val rows=dataList(lbankPost("/api/v3/market/tickers-full",JSONObject().put("category","linear")))
     val ranked=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.filter{row->
         val raw=row.optString("s").ifBlank{row.optString("symbol")}
         val instrument=instruments[compactSymbol(raw)]
-        instrument!=null&&instrument.online&&instrument.quoteCoin=="USDT"&&number(row,"u","turnover24","turnover")>=MIN_TURNOVER_USDT
+        instrument!=null&&instrument.online&&instrument.quoteCoin=="USDT"&&
+            instrument.baseCoin!="BTC"&&!excludedBase(instrument.baseCoin)&&
+            number(row,"u","turnover24","turnover")>=MIN_TURNOVER_USDT
     }.sortedByDescending{number(it,"u","turnover24","turnover")}.take(35)
     val found=mutableListOf<VolumeLongCandidate>()
     for(ticker in ranked){
         val raw=ticker.optString("s").ifBlank{ticker.optString("symbol")}
         val symbol=instruments[compactSymbol(raw)]?.symbol?:lbankSymbol(raw,"linear")
         try{
-            val m15=loadCandles(symbol,"15m","linear");val h1=loadCandles(symbol,"1h","linear")
-            if(m15.size<22||h1.size<52)continue
-            val latest15=m15.last();val avgVolume=m15.takeLast(21).dropLast(1).map{it.volume}.average()
+            val m15=loadCandles(symbol,"15m","linear")
+            val h1=loadCandles(symbol,"1h","linear")
+            // Candles returned by loadCandles are closed candles only.
+            if(m15.size<22||h1.size<22)continue
+            val latest15=m15.last()
+            val avgVolume=m15.takeLast(21).dropLast(1).map{it.volume}.average()
             val volumeRatio=if(avgVolume>0.0)latest15.volume/avgVolume else 0.0
-            val h1Closes=h1.map{it.close};val e20h=ema(h1Closes,20);val e50h=ema(h1Closes,50);val latestHour=h1.last()
-            val m15Closes=m15.map{it.close};val e20m=ema(m15Closes,20)
-            val positive=e20h>e50h&&latestHour.close>e20h&&latestHour.close>latestHour.open&&latest15.close>e20m&&latest15.close>latest15.open
-            if(volumeRatio>=VOLUME_LONG_ENTRY_VOLUME_RATIO&&positive&&latest15.close>0.0)
-                found+=VolumeLongCandidate(symbol,latest15.close,volumeRatio,latestHour.time)
+            // Enter on the first completed green 15m candle with at least 2x prior 20-candle volume.
+            val green=latest15.close>latest15.open&&latest15.open>0.0
+            if(green&&volumeRatio>=VOLUME_LONG_ENTRY_VOLUME_RATIO&&latest15.close>0.0)
+                found+=VolumeLongCandidate(symbol,latest15.close,volumeRatio,h1.last().time)
         }catch(_:Exception){/* unavailable data is not an entry signal */}
     }
     return found.sortedByDescending{it.volumeRatio}
@@ -1711,8 +1734,8 @@ private fun runVolumeLongCycle(context:Context,walletBalance:Double):List<String
         "موجودی مبنا: ${usd(walletBalance)} • سقف درگیری ۲۰٪: ${usd(walletBalance*0.20)}",
         "حداکثر موقعیت‌ها: $maxPositions × ۲۰ دلار • باز: ${opened.size} • ظرفیت باقی‌مانده: ${(maxPositions-opened.size).coerceAtLeast(0)}",
         "ارزش موقعیت‌های باز: ${usd(used)} • سود/زیان تحقق‌یافته: ${usd(pnl)}",
-        "ورود: حجم ۱۵دقیقه‌ای ≥۲ برابر میانگین ۲۰ کندل قبلی + روند صعودی یک‌ساعته و کندل مثبت.",
-        "خروج: حجم یک‌ساعته زیر میانگین ۲۰ کندل؛ پس از دو کندل کامل متوالی خروج می‌کند. بازگشت حجم، شمارش را صفر می‌کند.",
+        "ورود: فقط آلت‌کوین غیرمیم؛ نخستین کندل بسته‌شده ۱۵دقیقه‌ای سبز با حجم ≥۲ برابر میانگین ۲۰ کندل قبلی؛ بدون انتظار برای تأیید EMA.",
+        "خروج: دو کندل کامل یک‌ساعته متوالی با حجم کمتر از میانگین ۲۰ کندل قبلی؛ با بازگشت حجم، شمارش صفر می‌شود. قراردادهای سهام، کالا و میم‌کوین حذف‌اند.",
         "حد زیان هر موقعیت ۲۰ دلار ناخالص (۱۰۰٪ ارزش موقعیت) • شبیه‌سازی بدون اهرم • کارمزد جداگانه.",
         "فقط حساب آزمایشی؛ هیچ سفارش واقعی به LBank ارسال نمی‌شود."
     )+events+opened.map{"${it.optString("symbol")} • ورود ${fmt(it.optDouble("entry",0.0))} • قیمت ${fmt(it.optDouble("last_price",0.0))} • حجم ${String.format(Locale.US,"%.2f",it.optDouble("last_volume_ratio",0.0))}x • افت حجم ${it.optInt("low_volume_hour_count")}/2"}
