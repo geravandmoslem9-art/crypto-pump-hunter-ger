@@ -1016,7 +1016,7 @@ class MarketRegimeBacktestRequest(BaseModel):
     wallet_balance_usdt: float = 1000.0
     margin_per_trade_usdt: float = 20.0
     max_margin_fraction: float = 0.20
-    stop_loss_usdt: float = 20.0
+    stop_loss_usdt: float = 15.0
     fee_rate: float = 0.0006
     slippage_rate: float = 0.0005
     correlation_threshold: float = 0.65
@@ -1027,8 +1027,8 @@ class MarketRegimeBacktestRequest(BaseModel):
     candle_close_location_threshold: float = 0.70
     min_atr_cost_multiple: float = 0.0
     asset_selection_min_training_trades: int = 8
-    asset_selection_top_n: int = 6
-    leverage_cap: float | None = None
+    asset_selection_top_n: int = 10
+    leverage_cap: float | None = 5.0
 
 
 def _regime_stats(trades, initial_equity=1000.0):
@@ -1110,7 +1110,7 @@ async def _lbank_leverage_for_margin(session, symbol, margin_usdt):
 
 @app.post("/api/backtest/market-regime")
 async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: str | None = None):
-    """Thirty-day multi-asset historical replay for the CMC leader-correlation strategy. No orders."""
+    """Multi-day historical replay for the CMC leader-correlation strategy. No orders."""
     if not 5 <= request.scan_limit <= 20:
         raise HTTPException(400, "scan_limit must be between 5 and 20")
     if not 20 <= request.days <= 90:
@@ -1298,7 +1298,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 notional = margin * leverage
                 qty = notional / entry
                 round_trip_cost_rate = 2.0 * (request.fee_rate + request.slippage_rate)
-                # The $20 stop is a gross price loss; fees and slippage are deducted separately below.
+                # The configured stop_loss_usdt is a gross price loss; fees and slippage are deducted separately below.
                 stop_pct = request.stop_loss_usdt / notional
                 stop=entry*(1-stop_pct if direction=="LONG" else 1+stop_pct)
                 entry_index=candles.index(nxt)
@@ -1568,7 +1568,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 "candle_close_location_threshold":request.candle_close_location_threshold,
                 "min_atr_cost_multiple":request.min_atr_cost_multiple},
             "entry_rules":"strong positive/negative leader basket and candidate momentum + configurable multi-bar breakout + elevated relative volume + close near candle extreme + positive correlation; enter at next 15m candle open without 1h pre-entry confirmation",
-            "exit_rules":"gross stop-loss of $20 per trade excluding fees/slippage; otherwise exit at the close of the first fully closed 1h candle after entry that closes in trade direction; 12x15m max-hold fallback remains active",
+            "exit_rules":f"gross stop-loss of ${request.stop_loss_usdt:g} per trade excluding fees/slippage; otherwise exit at the close of the first fully closed 1h candle after entry that closes in trade direction; 12x15m max-hold fallback remains active",
             "portfolio_rules":{"wallet_balance_usdt":request.wallet_balance_usdt,
                 "margin_per_trade_usdt":request.margin_per_trade_usdt,
                 "max_margin_fraction":request.max_margin_fraction,
