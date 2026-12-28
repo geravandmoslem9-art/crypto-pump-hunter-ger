@@ -1561,6 +1561,84 @@ private fun dexLines(): List<String> {
     if (output.isEmpty()) return listOf("فعلاً توکن تازه‌ای از منابع عمومی دریافت نشد.")
     return output.values.take(60)
 }
+
+private fun memeCoinRadarLines(): List<String> {
+    val candidates = LinkedHashMap<String, Pair<String, String>>()
+    val errors = mutableListOf<String>()
+    for (endpoint in listOf("token-boosts/latest/v1", "token-profiles/latest/v1")) {
+        try {
+            val rows = JSONArray(http("GET", "https://api.dexscreener.com/$endpoint"))
+            for (i in 0 until rows.length()) {
+                val x = rows.optJSONObject(i) ?: continue
+                val chain = x.optString("chainId")
+                val address = x.optString("tokenAddress")
+                if (chain.isNotBlank() && address.isNotBlank()) candidates["$chain:$address"] = chain to address
+            }
+        } catch (e: Exception) { errors += "$endpoint: ${describeNetworkError(e)}" }
+    }
+    if (candidates.isEmpty()) return listOf(
+        "رادار میم‌کوین: فهرست توکن‌های تازه از DexScreener دریافت نشد.",
+        "این وضعیت به معنی نبود فرصت نیست؛ منبع داده در دسترس نبود."
+    ) + errors.take(2)
+    data class Candidate(
+        val symbol: String, val chain: String, val url: String, val liquidity: Double,
+        val volume24h: Double, val volume1h: Double, val change1h: Double,
+        val txns1h: Int, val buys1h: Int, val sells1h: Int, val ageHours: Double
+    )
+    val ranked = mutableListOf<Pair<Int, Candidate>>()
+    for ((chain, address) in candidates.values.take(18)) {
+        try {
+            val pairs = JSONArray(http("GET", "https://api.dexscreener.com/token-pairs/v1/$chain/$address"))
+            val pair = (0 until pairs.length()).mapNotNull { pairs.optJSONObject(it) }
+                .filter { it.optString("chainId") == chain }
+                .maxByOrNull { number(it.optJSONObject("liquidity") ?: JSONObject(), "usd") } ?: continue
+            val liquidity = number(pair.optJSONObject("liquidity") ?: JSONObject(), "usd")
+            val volume = pair.optJSONObject("volume") ?: JSONObject()
+            val changes = pair.optJSONObject("priceChange") ?: JSONObject()
+            val h1 = (pair.optJSONObject("txns") ?: JSONObject()).optJSONObject("h1") ?: JSONObject()
+            val buys = h1.optInt("buys"); val sells = h1.optInt("sells"); val total = buys + sells
+            val vol1h = number(volume, "h1"); val vol24h = number(volume, "h24")
+            val change1h = number(changes, "h1")
+            val created = pair.optLong("pairCreatedAt")
+            val age = if (created > 0) ((System.currentTimeMillis() - created).coerceAtLeast(0L) / 3600000.0) else 0.0
+            val base = pair.optJSONObject("baseToken") ?: JSONObject()
+            val symbol = base.optString("symbol").ifBlank { address.take(10) }
+            val url = pair.optString("url").ifBlank { "https://dexscreener.com/$chain/$address" }
+            var score = 0
+            score += when { liquidity >= 100000 -> 25; liquidity >= 25000 -> 15; liquidity >= 10000 -> 8; else -> 0 }
+            score += when { vol24h >= 500000 -> 20; vol24h >= 100000 -> 12; vol24h >= 25000 -> 6; else -> 0 }
+            score += when { vol1h >= 25000 -> 15; vol1h >= 5000 -> 8; else -> 0 }
+            score += when { total >= 100 -> 15; total >= 30 -> 8; else -> 0 }
+            if (change1h in 1.0..18.0) score += 10
+            if (buys > sells && total >= 20) score += 10
+            if (age >= 6.0) score += 5
+            if (liquidity < 5000 || total < 5 || change1h > 80.0 || change1h < -35.0) score -= 20
+            ranked += score.coerceIn(0, 100) to Candidate(symbol, chain, url, liquidity, vol24h, vol1h, change1h, total, buys, sells, age)
+        } catch (_: Exception) { }
+    }
+    if (ranked.isEmpty()) return listOf("توکن‌های کاندید پیدا شدند، اما داده جفت‌ارز و نقدشوندگی برای ارزیابی دریافت نشد.")
+    val top = ranked.sortedByDescending { it.first }.take(12)
+    val out = mutableListOf<String>()
+    out += "رادار میم‌کوین • ${top.size} جفت‌ارز بررسی‌شده • منبع داده: DexScreener"
+    out += "امتیاز فقط رتبه‌بندی اولیه شتاب/ریسک است؛ پیش‌بینی قطعی رشد یا توصیه خرید نیست."
+    for ((score, c) in top) {
+        val risk = when {
+            c.liquidity < 10000 || c.txns1h < 10 -> "ریسک بسیار بالا: نقدشوندگی یا تعداد معاملات کم"
+            c.change1h > 35 -> "هشدار: حرکت یک‌ساعته بیش‌ازحد داغ؛ خطر تعقیب قیمت"
+            c.ageHours in 0.0..6.0 -> "ریسک بالا: جفت‌ارز بسیار تازه"
+            else -> "نیازمند بررسی قرارداد، مالکیت و تمرکز هولدرها"
+        }
+        val flow = if (c.buys1h > c.sells1h) "غلبه خرید" else if (c.sells1h > c.buys1h) "غلبه فروش" else "تعادل/نمونه ناکافی"
+        out += "${c.symbol} • امتیاز رادار $score/100 • ${c.chain}\n" +
+            "نقدشوندگی: ${usd(c.liquidity)} • حجم ۲۴ساعته: ${usd(c.volume24h)} • حجم ۱ساعته: ${usd(c.volume1h)}\n" +
+            "تغییر ۱ساعته: ${String.format(Locale.US, "%+.2f%%", c.change1h)} • معاملات: ${c.txns1h} (خرید ${c.buys1h}/فروش ${c.sells1h})\n" +
+            "جریان: $flow • سن جفت‌ارز: ${if (c.ageHours > 0) String.format(Locale.US, "%.1f ساعت", c.ageHours) else "نامشخص"}\n" +
+            "$risk\n${c.url}"
+    }
+    out += "هشدار: Boost تبلیغاتی، خرید واقعی را ثابت نمی‌کند. پیش از هر تصمیم، قرارداد، امکان فروش، مالیات توکن، قفل نقدینگی، مالکیت و تمرکز هولدرها باید جداگانه بررسی شوند."
+    return out
+}
+
 private fun analyzeOneAsset(raw: String, category: String, timeframe: String): List<String> {
     val cleaned = raw.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
     if (cleaned.isBlank()) return listOf("نماد ارز را وارد کن؛ مثل BTC")
@@ -1962,7 +2040,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم","استراتژی‌ها","آزمایشگاه مقایسه")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم","استراتژی‌ها","آزمایشگاه مقایسه","تحلیل میم‌کوین")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -2049,6 +2127,7 @@ private fun HunterScreen() {
                         17 -> runVolumeLongCycle(context, volumeWalletInput.toDoubleOrNull() ?: 1000.0)
                         18 -> strategyLibraryLines()
                         19 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol, strategyModel)
+                        20 -> memeCoinRadarLines()
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -2101,8 +2180,8 @@ private fun HunterScreen() {
             }
         }
     }
-    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80),Color(0xFFA78BFA),Color(0xFF2DD4BF))
-    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀","🧭","⚖️")
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80),Color(0xFFA78BFA),Color(0xFF2DD4BF),Color(0xFFF472B6))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀","🧭","⚖️","🐸")
     Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
@@ -2124,13 +2203,13 @@ private fun HunterScreen() {
                     }
                     Divider(color=Color(0xFF263449))
                     val menuGroups = listOf(
-                        "بازار و تحلیل" to listOf(0,1,9,14,13,11,10),
+                        "بازار و تحلیل" to listOf(0,1,9,14,13),
+                        "میم‌کوین و توکن‌های نوظهور" to listOf(20,8),
                         "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
-                        "صرافی و منابع داده" to listOf(7,8,12),
-                        "آزمایش و ارزیابی" to listOf(16,15),
-                        "مدیریت موقعیت" to listOf(17),
-                        "استراتژی‌ها" to listOf(18),
-                        "آزمایش و مقایسه" to listOf(19)
+                        "صرافی و منابع داده" to listOf(7,12),
+                        "مدیریت سرمایه و معاملات آزمایشی" to listOf(10,17),
+                        "بک‌تست و ارزیابی مدل‌ها" to listOf(11,15,16,19),
+                        "استراتژی‌ها" to listOf(18)
                     )
                     menuGroups.forEach { group ->
                         Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
@@ -2158,7 +2237,9 @@ private fun HunterScreen() {
                                                 1 -> "بازار نقدی و فرصت‌ها"
                                                 2,3,4,5 -> "رصد خبر و رویدادهای اثرگذار"
                                                 6 -> "جریان معاملات بزرگ"
-                                                9 -> "تحلیل اختصاصی هر ارز"
+                                                9 -> "تحلیل تکنیکال، خبر و جریان سرمایه برای نماد انتخابی"
+                                                20 -> "رادار میم‌کوین: حجم، نقدشوندگی، معاملات و ریسک پامپ‌ودامپ"
+                                                8 -> "پروفایل توکن‌های تازه و Boostهای DexScreener"
                                                 10 -> "سبد آزمایشی و مدیریت ریسک"
                                                 11 -> "آزمون راهبرد روی داده تاریخی"
                                                 13 -> "فاندینگ و موقعیت‌های باز"
@@ -2507,7 +2588,7 @@ private fun HunterScreen() {
             if(lines.isNotEmpty() && visibleIndexes.isEmpty()) item { Text("موردی با این عبارت پیدا نشد.",Modifier.padding(16.dp)) }
         }
         NavigationBar {
-            listOf(0,1,9,14,10,11,13,15,16,18,19).forEach { i ->
+            listOf(0,1,2,10,14).forEach { i ->
                 NavigationBarItem(selected=tab==i,onClick={tab=i;lines=cachedLines[i] ?: emptyList();query="";status=if(cachedLines.containsKey(i)) "نمایش آخرین داده ذخیره‌شده" else "برای بارگذاری این بخش، تازه‌سازی را بزن."},icon={Text(sectionIcons[i],color=sectionColors[i])},label={Text(if(i==14) "نمودار" else if(i==16) "بک‌تست AI" else tabs[i],maxLines=1)})
             }
         }
