@@ -3012,6 +3012,21 @@ def _parse_news_time(value):
             return None
 
 
+NEWS_RELEVANCE_TERMS = (
+    "bitcoin", "btc", "ethereum", "ether", "eth", "crypto", "cryptocurrency",
+    "blockchain", "altcoin", "stablecoin", "defi", "nft", "web3", "solana",
+    "xrp", "ripple", "dogecoin", "doge", "shiba inu", "pepe token", "memecoin",
+    "token", "coinbase", "binance", "lbank", "uniswap", "etf", "mining",
+    "wallet", "on-chain", "onchain", "smart contract", "layer 2", "layer-2",
+)
+
+
+def _news_relevance_score(text):
+    """Transparent keyword relevance gate for market-wide crypto news; not an AI classifier."""
+    value = str(text or "").lower()
+    return sum(1 for term in NEWS_RELEVANCE_TERMS if term in value)
+
+
 def _news_category(text):
     t = text.lower()
     if any(x in t for x in ("listing", "listed on", "delisting", "delisted", "فهرست", "لیست")):
@@ -3111,6 +3126,9 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
     matched, seen = [], set()
     for item in raw_items:
         searchable = _news_item_search_text(item)
+        relevance_score = _news_relevance_score(searchable)
+        if all_market_news and relevance_score == 0:
+            continue
         if patterns and not any(pattern.search(searchable) for pattern in patterns):
             continue
         published = item["published_at"]
@@ -3135,6 +3153,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
             "sentiment_hint": sentiment,
             "news_context_score": impact,
             "classification_confidence": confidence,
+            "news_relevance_score": relevance_score,
             "is_verified_fact": False,
         })
     matched.sort(key=lambda x: x["published_at"] or "", reverse=True)
@@ -3152,6 +3171,7 @@ async def crypto_news(symbol: str = "BTC", hours: int = 72, limit: int = 20):
             "maximum_context_points": 8,
             "headline_alone_never_creates_trade_signal": True,
             "sentiment_method": "keyword heuristic; not AI fact verification",
+            "relevance_method": "crypto-keyword relevance gate for market-wide feed; not AI classification",
             "must_confirm_with": ["price and volume", "multi_timeframe technical structure", "liquidity and spread"],
         },
         "note": "این امتیاز فقط سرنخ خبریِ مبتنی بر کلیدواژه است؛ صحت خبر، اثر واقعی بر قیمت و مثبت یا منفی بودن قطعی را تضمین نمی‌کند. خبر به‌تنهایی سیگنال خرید یا فروش نمی‌سازد."
