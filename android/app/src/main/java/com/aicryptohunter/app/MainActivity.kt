@@ -1678,8 +1678,9 @@ private fun runVolumeLongCycle(context:Context,walletBalance:Double):List<String
             var low=trade.optInt("low_volume_hour_count",0);var processed=trade.optLong("last_processed_hour",0L)
             if(last.time>processed){low=if(ratio<VOLUME_LONG_LOW_VOLUME_RATIO)low+1 else 0;processed=last.time}
             val exitFill=last.close*(1.0-VOLUME_LONG_SLIPPAGE)
-            val net=(exitFill-entry)*qty-entryFees-exitFill*qty*VOLUME_LONG_FEE_RATE
-            val stop=net<=-VOLUME_LONG_STOP_LOSS_USDT;val exit=low>=2
+            val gross=(exitFill-entry)*qty
+            val net=gross-entryFees-exitFill*qty*VOLUME_LONG_FEE_RATE
+            val stop=gross<=-VOLUME_LONG_STOP_LOSS_USDT;val exit=low>=2
             trade.put("last_price",last.close).put("last_volume_ratio",ratio).put("low_volume_hour_count",low).put("last_processed_hour",processed)
             if(stop||exit){
                 val reason=if(stop)"سقف زیان ۲۰ دلار" else "افت حجم در دو کندل بسته‌شده یک‌ساعته"
@@ -2308,6 +2309,7 @@ private fun HunterScreen() {
                         10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
                         15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."
                         16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
+                         17 -> "پایش آزمایشی لانگ با جهش حجم، روند مثبت و خروج پس از دو کندل یک‌ساعته کم‌حجم."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
