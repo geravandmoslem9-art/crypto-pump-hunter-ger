@@ -1604,15 +1604,53 @@ private val trackedPeople = listOf("elon musk","vitalik","cz","changpeng zhao","
 private val breakingNewsTerms = listOf("breaking", "urgent", "just in", "hack", "exploit", "hacked", "security breach", "bankrupt", "insolvency", "liquidation", "halted", "suspended")
 private val marketNewsTerms = listOf("federal reserve", "fed ", "interest rate", "inflation", "cpi", "fomc", "etf", "sec ", "regulation", "regulatory", "congress", "treasury", "macro", "tariff", "recession", "dollar index")
 private val projectNewsTerms = listOf("listing", "delisting", "mainnet", "testnet", "upgrade", "protocol", "partnership", "integration", "token", "airdrop", "exchange", "binance", "coinbase", "lbank", "ethereum", "bitcoin", "solana", "launch")
+private fun newsImpactAnalysis(a: Article): String {
+    val t = a.text.lowercase(Locale.US)
+    val positive = listOf("approval", "approved", "adoption", "partnership", "integration", "listing", "inflow", "buyback", "upgrade", "mainnet", "etf inflow", "investment", "launch").count { t.contains(it) }
+    val negative = listOf("hack", "exploit", "breach", "lawsuit", "sued", "delisting", "delist", "outage", "insolvency", "bankrupt", "unlock", "drained", "investigation", "ban", "fine", "liquidation").count { t.contains(it) }
+    val macro = listOf("federal reserve", "fed ", "inflation", "interest rate", "tariff", "recession", "treasury").any { t.contains(it) }
+    val security = listOf("hack", "exploit", "breach", "drained", "stolen").any { t.contains(it) }
+    val regulatory = listOf("sec ", "regulation", "regulator", "lawsuit", "court", "ban", "fine").any { t.contains(it) }
+    val score = positive - negative
+    val direction = when {
+        security || score <= -2 -> "احتمالاً منفی"
+        score >= 2 -> "احتمالاً مثبت"
+        macro && t.contains("inflation") -> "دوپهلو؛ وابسته به برداشت بازار از تورم و نرخ بهره"
+        else -> "نامشخص یا خنثی"
+    }
+    val magnitude = when {
+        security || abs(score) >= 3 || regulatory -> "بالقوه زیاد، اما نیازمند تأیید"
+        abs(score) == 2 || macro -> "متوسط"
+        else -> "کم یا نامشخص"
+    }
+    val confidence = when {
+        security || abs(score) >= 3 -> "متوسط (قاعده‌محور)"
+        abs(score) >= 1 || macro || regulatory -> "پایین تا متوسط (قاعده‌محور)"
+        else -> "پایین"
+    }
+    val rationale = when {
+        security -> "ریسک امنیتی می‌تواند اعتماد، نقدشوندگی و فشار فروش دارایی یا پلتفرم مرتبط را افزایش دهد."
+        regulatory -> "خبر نظارتی ممکن است دسترسی صرافی‌ها، جریان سرمایه و ریسک حقوقی پروژه‌ها را تغییر دهد؛ جهت نهایی به جزئیات تصمیم بستگی دارد."
+        macro -> "خبر کلان از مسیر انتظارات نرخ بهره و اشتهای ریسک بر بازار رمزارز اثر می‌گذارد؛ واکنش می‌تواند برخلاف برداشت اولیه از تیتر باشد."
+        score > 0 -> "نشانه‌های پذیرش، همکاری یا توسعه می‌توانند تقاضا و توجه بازار را تقویت کنند؛ تحقق اثر به اجرا و جریان سرمایه وابسته است."
+        score < 0 -> "نشانه‌های منفی می‌توانند اعتماد و نقدشوندگی را تضعیف کنند؛ شدت اثر به گستره رویداد و دارایی‌های درگیر بستگی دارد."
+        else -> "از متن خبر جهت روشن و قابل اتکایی استخراج نشد؛ از ساختن سیگنال صرفاً بر پایه تیتر خودداری می‌شود."
+    }
+    val altEffect = if (security || regulatory || score < 0) "منفی‌تر برای پروژه/توکن مستقیماً درگیر؛ سایر آلت‌کوین‌ها نامشخص" else if (score > 0) "مثبت احتمالی برای توکن مرتبط؛ سرایت به بقیه آلت‌کوین‌ها تأیید نشده" else "نامشخص"
+    val btcEffect = if (macro || regulatory) direction else "اثر مستقیم بر BTC از این خبر مشخص نیست"
+    val memeEffect = if (macro) "وابسته به اشتهای ریسک؛ معمولاً حساس و پرنوسان" else "اثر مستقیم قابل اثبات نیست؛ میم‌کوین‌ها ممکن است مستقل حرکت کنند"
+    return "تحلیل اثر خبر • الگوریتمی و غیرهوش‌مصنوعی\nجهت کلی: $direction • شدت بالقوه: $magnitude • اطمینان: $confidence\nبیت‌کوین: $btcEffect\nآلت‌کوین‌ها: $altEffect\nمیم‌کوین‌ها: $memeEffect\nافق ۵–۱۵ دقیقه: واکنش اولیه نامطمئن؛ فقط با حجم و کندل تأیید شود.\nافق ۱–۴ ساعت: $direction در صورت تأیید جریان سرمایه و تداوم واکنش قیمت.\nافق ۲۴ ساعت: اثر وابسته به اجرای خبر، جزئیات و اخبار متضاد؛ جهت قطعی نیست.\nمنطق: $rationale\nابطال/احتیاط: خبر تکذیب شود، جزئیات تغییر کند، یا قیمت با حجم معتبر خلاف جهت حرکت کند.\nواکنش واقعی قیمت: در این کارت هنوز با داده قیمتِ هم‌زمان تطبیق داده نشده؛ تیتر را معادل حرکت بازار ندان."
+}
+
 private fun categorizedNewsLines(label: String, articles: List<Article>): List<String> {
     val result = ArrayList<String>()
     result.add("اخبار دسته «$label»: ${articles.size}")
-    result.add("ترجمهٔ فارسی در صورت دسترسی نمایش داده می‌شود؛ متن اصلی و پیوند منبع در هر خبر حفظ شده است. دسته‌بندی خودکار است و ممکن است نیاز به بررسی انسانی داشته باشد.")
+    result.add("ترجمه فارسی و تحلیل اثر هر خبر نمایش داده می‌شود. تحلیل اثر، الگوریتمی و قاعده‌محور است؛ نه نظر قطعی بازار و نه خروجی مدل زبانی.")
     if (articles.isEmpty()) result.add("در خبرهای دریافت‌شده، موردی با معیارهای این دسته پیدا نشد.")
     articles.forEach { a ->
         result.add("📰 ${a.title}\nخلاصه فارسی: ${a.description}\n" +
-            (if (a.articleText.isNotBlank()) "متن کامل فارسی:\n${a.articleText}\n" else "متن کامل از ناشر در دسترس نبود؛ فقط خلاصه منبع ترجمه شده است.\n") +
-            "وضعیت ترجمه: ${a.translationStatus}\nمنبع: ${a.source} • ${a.published}\nعنوان اصلی: ${a.originalTitle}\n${a.url}")
+            (if (a.articleText.isNotBlank()) "متن کامل فارسی:\n${a.articleText}\n" else "متن کامل فارسی از ناشر در دسترس نبود؛ فقط خلاصه ترجمه شده است.\n") +
+            "${newsImpactAnalysis(a)}\nوضعیت ترجمه: ${a.translationStatus}\nمنبع: ${a.source} • ${a.published}\nعنوان اصلی: ${a.originalTitle}\n${a.url}")
     }
     return result
 }
@@ -2088,7 +2126,7 @@ private fun HunterScreen() {
                         "بازار و تحلیل" to listOf(0,1,9,14,13,11,10),
                         "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
                         "صرافی و منابع داده" to listOf(7,8,12),
-                        "آزمایش و ارزیابی" to listOf(16,15,11),
+                        "آزمایش و ارزیابی" to listOf(16,15),
                         "مدیریت موقعیت" to listOf(17),
                         "استراتژی‌ها" to listOf(18),
                         "آزمایش و مقایسه" to listOf(19)
@@ -2438,7 +2476,7 @@ private fun HunterScreen() {
                         16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
                          17 -> "پایش آزمایشی لانگ: جهش حجم، پولبک ۳۰ تا ۶۰٪، تأیید برگشت در ۵ دقیقه و خروج با دو کندل یک‌ساعته کم‌حجم."
                         18 -> "فهرست استراتژی‌های روند، شکست، پولبک، حجم، نهنگ، مشتقات، خبر و میم‌کوین."
-                        19 -> "مقایسه پنج مدل فیوچرز روی داده تاریخی LBank و آزمون خارج از نمونه."
+                        19 -> "مقایسه ۹ مدل فیوچرز روی داده تاریخی LBank و آزمون خارج از نمونه."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
