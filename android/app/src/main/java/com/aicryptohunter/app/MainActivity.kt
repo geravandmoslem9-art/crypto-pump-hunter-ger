@@ -449,7 +449,7 @@ private fun translateToPersian(text: String): String {
     if (persianChars.toDouble() / letters > 0.35) return normalizeCryptoPersian(text)
     return normalizeCryptoPersian(
         splitForTranslation(text).joinToString("\n\n") { chunk ->
-            translateChunkToPersian(chunk).ifBlank { chunk }
+            translateChunkToPersian(chunk).ifBlank { "ترجمه فارسی این بخش فعلاً در دسترس نیست." }
         }
     )
 }
@@ -500,7 +500,8 @@ private fun fetchNews(): List<Article> {
         val published = field("publishedAt", "published_at", "published", "pubDate", "created_at")
         val translationStatus = when {
             field("article_text_fa", "full_text_fa").isNotBlank() -> "full_text_translated_by_provider"
-            rawArticleText.isNotBlank() && containsPersian(articleText) -> "full_text_translated_on_device"
+            rawArticleText.isNotBlank() && containsPersian(articleText) && !articleText.contains("ترجمه فارسی این بخش") -> "full_text_translated_on_device"
+            rawArticleText.isNotBlank() -> "full_text_translation_incomplete"
             rawArticleText.isNotBlank() -> "full_text_translation_incomplete"
             else -> "summary_only_no_full_article_from_publisher"
         }
