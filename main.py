@@ -1231,6 +1231,7 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
         basket_times = sorted(basket)
         split_time = basket_times[int(len(basket_times)*0.70)] if len(basket_times)>20 else 0
         all_trades, oos_trades, asset_reports = [], [], []
+        candle_asset_reports = []
         for asset, candles in zip(selected, candidate_rows):
             if isinstance(candles, Exception) or len(candles) < 300:
                 skipped.append({"symbol":asset["symbol"],"reason":"insufficient historical candles"})
@@ -1355,11 +1356,11 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             all_trades.extend(trades_for_asset)
             oos_trades.extend(t for t in trades_for_asset if t["entry_time_ms"]>=split_time)
             received = len(candles)
-            asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
-                                  "candles_requested":limit,"candles_received":received,
-                                  "history_coverage_pct":round(min(100.0, received/max(1,limit)*100),2),
-                                  "history_complete":received >= limit-2,
-                                  "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
+            candle_asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
+                                          "candles_requested":limit,"candles_received":received,
+                                          "history_coverage_pct":round(min(100.0, received/max(1,limit)*100),2),
+                                          "history_complete":received >= limit-2,
+                                          "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
         all_trades.sort(key=lambda x:x["entry_time_ms"])
         raw_candidate_trades = list(all_trades)
         # Recalculate the 20% cross-margin budget from current realized equity at each entry.
@@ -1562,14 +1563,14 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             "requested_days":request.days,"candles_requested_per_asset":limit,
             "candles_interval":"15m","candles_cap_per_symbol":9000,
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
-            "assets_with_data":len(asset_reports),"assets_skipped":skipped,
+            "assets_with_data":len(candle_asset_reports),"assets_skipped":skipped,
             "candle_data_quality":{
-                "assets_with_complete_history":sum(1 for x in asset_reports if x.get("history_complete")),
-                "assets_with_partial_history":sum(1 for x in asset_reports if not x.get("history_complete")),
-                "actual_candles_received_total":sum(int(x.get("candles_received",0)) for x in asset_reports),
+                "assets_with_complete_history":sum(1 for x in candle_asset_reports if x.get("history_complete")),
+                "assets_with_partial_history":sum(1 for x in candle_asset_reports if not x.get("history_complete")),
+                "actual_candles_received_total":sum(int(x.get("candles_received",0)) for x in candle_asset_reports),
                 "per_asset":[{"symbol":x["symbol"],"requested":x["candles_requested"],
                               "received":x["candles_received"],"coverage_pct":x["history_coverage_pct"],
-                              "complete":x["history_complete"]} for x in asset_reports]
+                              "complete":x["history_complete"]} for x in candle_asset_reports]
             },
             "walk_forward_asset_selection":walk_forward_asset_selection,
             "three_fold_walk_forward": {"summary":three_fold_summary,"fold_results":three_fold_walk_forward},
