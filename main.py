@@ -3668,7 +3668,7 @@ FLOW_SCAN_CACHE_TTL = 20
 @app.get("/api/flow/scan")
 async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
                            trades_per_market: int = 100, limit: int = 30):
-    """Rank spot/futures money-flow candidates; watchlist only, never auto-executes."""
+    """Combine sampled large trades with closed 15m volume checks; watchlist only."""
     if markets < 5 or markets > 30:
         raise HTTPException(400, "markets must be between 5 and 30")
     if min_notional_usdt < 100 or min_notional_usdt > 10000000:
@@ -3690,33 +3690,142 @@ async def flow_hunter_scan(markets: int = 20, min_notional_usdt: float = 1000,
         category="both", min_notional_usdt=min_notional_usdt,
         markets=markets, trades_per_market=trades_per_market, limit=100
     )
+    if not isinstance(flow, dict):
+        raise HTTPException(502, "LBank flow scan returned an invalid response.")
+
     candidates = {}
-    for row in flow.get("markets", []):
-        base = str(row.get("symbol", "")).split("/")[0].split(":")[0].upper()
-        if not base:
+    for row in flow.get("markets") or []:
+        if not isinstance(row, dict):
             continue
-        candidates.setdefault(base, {})[row.get("category")] = row
+        symbol = str(row.get("symbol") or "")
+        base = symbol.split("/")[0].split(":")[0].upper()
+        category = str(row.get("category") or "")
+        if not base or category not in ("spot", "linear"):
+            continue
+        candidates.setdefault(base, {})[category] = row
 
     timeout = aiohttp.ClientTimeout(total=30, connect=8)
     semaphore = asyncio.Semaphore(3)
 
-    async def inspect_asset(base, paired):
-        result = {"asset": base, "spot_flow": paired.get("spot"),
-                  "futures_flow": paired.get("linear")}
-        async def candle_check(category):
-            # Do not request candles for a market that did not return a valid
-            # recent-trades row. Some LBank assets are listed on only one side.
-            if not paired.get(category):
-                return {"status": "not_available_or_not_sampled",
-                        "reason": "No valid recent-trades market was found for this asset/category."}
-            symbol = f"{base.lower()}_usdt" if category == "spot" else f"{base}USDT"
+    async def candle_check(session, base, category, paired):
+        if not paired:
+            return {
+                "status": "not_available_or_not_sampled",
+                "reason": "No valid recent-trades market was found for this asset/category."
+            }
+        symbol = f"{base.lower()}_usdt" if category == "spot" else f"{base}USDT"
+        try:
             async with semaphore:
                 candles = await fetch_lbank_ohlcv(
                     session, symbol, category, "15m", limit=60
                 )
             if len(candles) < 22:
-                raise RuntimeError("insufficient_15m_candles")
+                return {
+                    "status": "insufficient_candles",
+                    "candles_received": len(candles)
+                }
             closed = candles[:-1]
             latest = closed[-1]
-            prior = [num(x[5]) for x in closed[-21:-1]]
-            average = sum(prior) / len(prior) if prior else 0
+            previous = closed[-2]
+            prior_volumes = [num(x[5]) for x in closed[-21:-1]]
+            average_volume = sum(prior_volumes) / len(prior_volumes) if prior_volumes else 0
+            volume_ratio = num(latest[5]) / average_volume if average_volume > 0 else 0
+            previous_close = num(previous[4])
+            price_change_pct = (
+                (num(latest[4]) / previous_close - 1) * 100
+                if previous_close > 0 else 0
+            )
+            return {
+                "status": "volume_confirmed" if volume_ratio >= 1.3 else "volume_not_confirmed",
+                "volume_ratio": round(volume_ratio, 2),
+                "price_change_pct": round(price_change_pct, 3),
+                "closed_candle_time": int(latest[0]),
+                "candles_received": len(candles)
+            }
+        except Exception as err:
+            return {
+                "status": "unavailable",
+                "reason": f"{type(err).__name__}: {str(err)[:120]}"
+            }
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def inspect_asset(base, paired):
+            spot = paired.get("spot")
+            futures = paired.get("linear")
+            spot_candle, futures_candle = await asyncio.gather(
+                candle_check(session, base, "spot", spot),
+                candle_check(session, base, "linear", futures)
+            )
+            buy_volume = sum(
+                num(x.get("large_buy_volume_usdt"))
+                for x in (spot, futures) if isinstance(x, dict)
+            )
+            sell_volume = sum(
+                num(x.get("large_sell_volume_usdt"))
+                for x in (spot, futures) if isinstance(x, dict)
+            )
+            large_count = sum(
+                int(num(x.get("large_trade_count")))
+                for x in (spot, futures) if isinstance(x, dict)
+            )
+            gross = buy_volume + sell_volume
+            net_ratio = (buy_volume - sell_volume) / gross if gross > 0 else 0
+            if large_count >= 3 and net_ratio >= 0.15:
+                bias = "buy_pressure_in_sample"
+            elif large_count >= 3 and net_ratio <= -0.15:
+                bias = "sell_pressure_in_sample"
+            else:
+                bias = "mixed_or_insufficient_sample"
+            strengths = [
+                num(x.get("flow_strength_score"))
+                for x in (spot, futures) if isinstance(x, dict)
+            ]
+            score = round(sum(strengths) / len(strengths), 1) if strengths else 0
+            confidence = (
+                "low" if large_count < 3
+                else "medium" if large_count < 10
+                else "higher_sample_size"
+            )
+            return {
+                "asset": base,
+                "flow_score": score,
+                "flow_bias": bias,
+                "large_buy_volume_usdt": round(buy_volume, 2),
+                "large_sell_volume_usdt": round(sell_volume, 2),
+                "large_trade_count": large_count,
+                "sample_confidence": confidence,
+                "spot_flow": spot,
+                "futures_flow": futures,
+                "spot_15m_check": spot_candle,
+                "futures_15m_check": futures_candle,
+                "volume_confirmed": (
+                    spot_candle.get("status") == "volume_confirmed"
+                    or futures_candle.get("status") == "volume_confirmed"
+                )
+            }
+
+        ranked_candidates = await asyncio.gather(
+            *(inspect_asset(base, paired) for base, paired in candidates.items())
+        )
+
+    ranked_candidates.sort(
+        key=lambda x: (
+            x["flow_score"], x["large_trade_count"],
+            x["large_buy_volume_usdt"] + x["large_sell_volume_usdt"]
+        ),
+        reverse=True
+    )
+    result = {
+        "exchange": "LBank",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "markets_requested": markets,
+        "markets_scanned": len(ranked_candidates),
+        "scan_failures": int(flow.get("market_scan_failures") or 0),
+        "large_trade_threshold_usdt": min_notional_usdt,
+        "trades_sampled_per_market": trades_per_market,
+        "ranked_candidates": ranked_candidates[:limit],
+        "source": "LBank public recent-trades API plus closed 15m candles",
+        "note": "این خروجی فقط نمونه معاملات عمومی و کندل‌های بسته‌شده را بررسی می‌کند؛ هویت کیف پول یا کل جریان بازار را نشان نمی‌دهد و به‌تنهایی سیگنال خرید یا فروش نیست."
+    }
+    FLOW_SCAN_CACHE[cache_key] = (time.time(), result)
+    return result
