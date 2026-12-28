@@ -1650,7 +1650,7 @@ private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
     )
     val nonCryptoAssets=setOf(
         "BTC","TSLA","AAPL","AMZN","META","MSFT","NVDA","GOOGL","GOOG","COIN","MSTR","HOOD",
-        "NFLX","AMD","INTC","BABA","ORCL","PLTR","TSM","AVGO","CRM","DIS","NKE","BA","JPM","SOXL","SOXS","SNDK","SKHYNIX","SPCX","TSLL","TQQQ","SQQQ","NVDL","NVDX","MSTU","MSTX","CONL","CONY","MUSTOCK","MINIMAX","KORU",
+        "NFLX","AMD","INTC","BABA","ORCL","PLTR","TSM","AVGO","CRM","DIS","NKE","BA","JPM","SOXL","SOXS","SNDK","SKHYNIX","SPCX","TSLL","TQQQ","SQQQ","NVDL","NVDX","MSTU","MSTX","CONL","CONY","MUSTOCK","MINIMAX","KORU","RBLX","FTNT","INTU","ADBE","CSCO","QCOM","MU","TXN","IBM","SAP","UBER","LYFT","PYPL","SQ","SHOP","SNOW","CRWD","PANW","NOW","ABNB","CVX","XOM","PFE","MRNA","WMT","COST","KO","PEP","MCD","SBUX","TGT","HD","LOW","GE","HON","LMT","RTX","F","GM","RIVN","LCID","FSLR","PLUG",
         "GOLD","SILVER","XAU","XAG","XAUT","PAXG","XBR","XTI","OIL","BRENT","WTI","USO",
         "SPX","NDX","US30","NAS100","DJI","QQQ","SPY","GLD","SLV","COPPER","HG"
     )
