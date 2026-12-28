@@ -161,7 +161,7 @@ def atr(candles, period=14):
 async def fetch_lbank_ohlcv(session, symbol, category, timeframe, limit=100, request_timeout_seconds=25, max_attempts=3):
     """Fetch recent LBank V3 candles in ascending pages using the documented startTime cursor."""
     symbol = symbol.lower() if category == "spot" else symbol.upper()
-    requested = max(1, min(int(limit), 5000))
+    requested = max(1, min(int(limit), 9000))
     interval_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000,
                    "1h": 3_600_000, "4h": 14_400_000}.get(timeframe)
     if interval_ms is None:
@@ -1354,7 +1354,11 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
                 i += max(1, min(13, candles.index(nxt)+13-candles.index(cur)))
             all_trades.extend(trades_for_asset)
             oos_trades.extend(t for t in trades_for_asset if t["entry_time_ms"]>=split_time)
+            received = len(candles)
             asset_reports.append({"symbol":asset["symbol"],"cmc_rank":asset["rank"],"trades":len(trades_for_asset),
+                                  "candles_requested":limit,"candles_received":received,
+                                  "history_coverage_pct":round(min(100.0, received/max(1,limit)*100),2),
+                                  "history_complete":received >= limit-2,
                                   "net_pnl_usdt":round(sum(t["net_pnl_usdt"] for t in trades_for_asset),4)})
         all_trades.sort(key=lambda x:x["entry_time_ms"])
         raw_candidate_trades = list(all_trades)
@@ -1556,8 +1560,17 @@ async def backtest_market_regime(request: MarketRegimeBacktestRequest, job_id: s
             "strategy":"cmc_top100_leader_correlation_15m_with_one_closed_1h_candle_exit_v4",
             "rank_source":"CoinMarketCap public top-100 market-cap listing (current ranks)",
             "requested_days":request.days,"candles_requested_per_asset":limit,
+            "candles_interval":"15m","candles_cap_per_symbol":9000,
             "lbank_top100_intersection_count":len(universe),"assets_selected":len(selected),
             "assets_with_data":len(asset_reports),"assets_skipped":skipped,
+            "candle_data_quality":{
+                "assets_with_complete_history":sum(1 for x in asset_reports if x.get("history_complete")),
+                "assets_with_partial_history":sum(1 for x in asset_reports if not x.get("history_complete")),
+                "actual_candles_received_total":sum(int(x.get("candles_received",0)) for x in asset_reports),
+                "per_asset":[{"symbol":x["symbol"],"requested":x["candles_requested"],
+                              "received":x["candles_received"],"coverage_pct":x["history_coverage_pct"],
+                              "complete":x["history_complete"]} for x in asset_reports]
+            },
             "walk_forward_asset_selection":walk_forward_asset_selection,
             "three_fold_walk_forward": {"summary":three_fold_summary,"fold_results":three_fold_walk_forward},
             "timeframe":"15m","correlation_window_returns":96,"correlation_threshold":request.correlation_threshold,
