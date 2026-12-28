@@ -1275,6 +1275,10 @@ private fun runMultiTimeframeScalpBacktest(baseUrl: String, symbolInput: String,
         "raschke_pullback" to "پولبک EMA20 رشکه",
         "donchian_breakout" to "شکست کانال دانچیان",
         "elder_impulse" to "ایمپالس الدر",
+        "reverse_adaptive_hybrid" to "نسخه معکوس ترکیبی تطبیقی",
+        "reverse_raschke_pullback" to "نسخه معکوس پولبک رشکه",
+        "reverse_donchian_breakout" to "نسخه معکوس شکست دانچیان",
+        "reverse_elder_impulse" to "نسخه معکوس ایمپالس الدر",
         "ai_hunter_x9" to "AI Hunter X9 • شکار نقدینگی چندعاملی",
     )
     for ((key, label) in variants) {
@@ -2282,7 +2286,18 @@ private fun HunterScreen() {
                 label={Text("نماد فیوچرز؛ مثل BTC، ETH یا SOLUSDT")})
             Text("مدل مورد آزمایش",Modifier.padding(start=14.dp,top=8.dp),color=Color(0xFF2DD4BF),fontWeight=FontWeight.Bold)
             Column(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                listOf("all" to "مقایسه همه مدل‌ها","adaptive_hybrid" to "ترکیبی تطبیقی روند/شکست","raschke_pullback" to "پولبک EMA20 رشکه","donchian_breakout" to "شکست کانال دانچیان","elder_impulse" to "ایمپالس الدر","ai_hunter_x9" to "AI Hunter X9 • شکار نقدینگی").forEach { (key,label) ->
+                listOf(
+                    "all" to "مقایسه هر ۹ مدل",
+                    "adaptive_hybrid" to "ترکیبی تطبیقی روند/شکست",
+                    "raschke_pullback" to "پولبک EMA20 رشکه",
+                    "donchian_breakout" to "شکست کانال دانچیان",
+                    "elder_impulse" to "ایمپالس الدر",
+                    "reverse_adaptive_hybrid" to "معکوس ترکیبی تطبیقی",
+                    "reverse_raschke_pullback" to "معکوس پولبک رشکه",
+                    "reverse_donchian_breakout" to "معکوس شکست دانچیان",
+                    "reverse_elder_impulse" to "معکوس ایمپالس الدر",
+                    "ai_hunter_x9" to "AI Hunter X9 • شکار نقدینگی"
+                ).forEach { (key,label) ->
                     FilterChip(selected=strategyModel==key,onClick={strategyModel=key;lines=emptyList()},label={Text(label)})
                 }
             }
