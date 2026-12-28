@@ -1621,12 +1621,15 @@ private const val VOLUME_LONG_PREFS = "volume_long_strategy_v1"
 private const val VOLUME_LONG_NOTIONAL_USDT = 20.0
 private const val VOLUME_LONG_MAX_EXPOSURE_FRACTION = 0.20
 private const val VOLUME_LONG_ENTRY_VOLUME_RATIO = 2.0
+private const val VOLUME_LONG_PULLBACK_MIN_RETRACE = 0.30
+private const val VOLUME_LONG_PULLBACK_MAX_RETRACE = 0.60
+private const val VOLUME_LONG_PULLBACK_VOLUME_MAX_RATIO = 0.90
 private const val VOLUME_LONG_LOW_VOLUME_RATIO = 1.0
 private const val VOLUME_LONG_STOP_LOSS_USDT = 20.0
 private const val VOLUME_LONG_FEE_RATE = 0.0006
 private const val VOLUME_LONG_SLIPPAGE = 0.0005
 private const val VOLUME_LONG_WORK_NAME = "crypto_hunter_volume_long_paper"
-private data class VolumeLongCandidate(val symbol:String,val entry:Double,val volumeRatio:Double,val lastHourTime:Long)
+private data class VolumeLongCandidate(val symbol:String,val entry:Double,val volumeRatio:Double,val pullbackRatio:Double,val lastHourTime:Long)
 
 private fun readVolumeLongTrades(context:Context):MutableList<JSONObject>{
     val raw=context.getSharedPreferences(VOLUME_LONG_PREFS,Context.MODE_PRIVATE).getString("trades","[]")?:"[]"
@@ -1644,7 +1647,7 @@ private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
     // Only crypto altcoins: exclude Bitcoin, known meme coins, tokenized equities and commodities.
     val memeCoins=setOf(
         "DOGE","SHIB","PEPE","FLOKI","BONK","WIF","BRETT","BOME","MEME","TURBO","MOG","MEW",
-        "POPCAT","NEIRO","BABYDOGE","BABYDOGE","LUNC","ELON","SAMO","MYRO","PONKE","SLERF",
+        "POPCAT","NEIRO","BABYDOGE","LUNC","ELON","SAMO","MYRO","PONKE","SLERF",
         "COQ","CAT","WHY","WOJAK","DEGEN","ANDY","PENG","GIGA","FWOG","GOAT","PNUT","ACT",
         "CHILLGUY","MOODENG","HIPPO","TRUMP","MAGA","FARTCOIN","USELESS","BAN","CHEEMS","PUMP"
     )
@@ -1674,16 +1677,50 @@ private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
         val symbol=instruments[compactSymbol(raw)]?.symbol?:lbankSymbol(raw,"linear")
         try{
             val m15=loadCandles(symbol,"15m","linear")
+            val m5=loadCandles(symbol,"5m","linear")
             val h1=loadCandles(symbol,"1h","linear")
-            // Candles returned by loadCandles are closed candles only.
-            if(m15.size<22||h1.size<22)continue
-            val latest15=m15.last()
-            val avgVolume=m15.takeLast(21).dropLast(1).map{it.volume}.average()
-            val volumeRatio=if(avgVolume>0.0)latest15.volume/avgVolume else 0.0
-            // Enter on the first completed green 15m candle with at least 2x prior 20-candle volume.
-            val green=latest15.close>latest15.open&&latest15.open>0.0
-            if(green&&volumeRatio>=VOLUME_LONG_ENTRY_VOLUME_RATIO&&latest15.close>0.0)
-                found+=VolumeLongCandidate(symbol,latest15.close,volumeRatio,h1.last().time)
+            // All candle lists contain fully closed candles only.
+            if(m15.size<22||m5.size<22||h1.size<22)continue
+
+            // Find the latest recent 15m impulse candle with >=2x its preceding 20-candle volume.
+            val firstIndex=(m15.size-5).coerceAtLeast(20)
+            var impulseIndex=-1
+            var impulseRatio=0.0
+            for(i in m15.lastIndex downTo firstIndex){
+                val candle=m15[i]
+                val baseline=m15.subList(i-20,i).map{it.volume}.average()
+                val ratio=if(baseline>0.0)candle.volume/baseline else 0.0
+                if(candle.close>candle.open&&candle.open>0.0&&ratio>=VOLUME_LONG_ENTRY_VOLUME_RATIO&&candle.high>candle.low){
+                    impulseIndex=i
+                    impulseRatio=ratio
+                    break
+                }
+            }
+            if(impulseIndex<0)continue
+            val impulse=m15[impulseIndex]
+            val range=impulse.high-impulse.low
+            if(range<=0.0)continue
+
+            // Wait for a 30%-60% retracement of the impulse range, with pullback volume contracting.
+            val afterImpulse=m5.filter{it.time>impulse.time}.takeLast(12)
+            if(afterImpulse.size<3)continue
+            val confirmation=afterImpulse.last()
+            val pullbackBars=afterImpulse.dropLast(1)
+            val pullbackLow=pullbackBars.minOf{it.low}
+            if(pullbackLow<=impulse.low)continue
+            val retracement=(impulse.high-pullbackLow)/range
+            if(retracement !in VOLUME_LONG_PULLBACK_MIN_RETRACE..VOLUME_LONG_PULLBACK_MAX_RETRACE)continue
+
+            val baseline5=m5.filter{it.time<=impulse.time}.takeLast(20).map{it.volume}.average()
+            val pullbackVolume=pullbackBars.map{it.volume}.average()
+            if(baseline5<=0.0||pullbackVolume>=baseline5*VOLUME_LONG_PULLBACK_VOLUME_MAX_RATIO)continue
+
+            // Enter only after a fully closed green 5m candle closes above the previous 5m high.
+            val previous=afterImpulse[afterImpulse.lastIndex-1]
+            val confirmed=confirmation.close>confirmation.open&&confirmation.close>previous.high
+            if(!confirmed||confirmation.close<=0.0)continue
+
+            found+=VolumeLongCandidate(symbol,confirmation.close,impulseRatio,retracement,h1.last().time)
         }catch(_:Exception){/* unavailable data is not an entry signal */}
     }
     return found.sortedByDescending{it.volumeRatio}
@@ -1722,8 +1759,8 @@ private fun runVolumeLongCycle(context:Context,walletBalance:Double):List<String
             trades+=JSONObject().put("id","volume_long_${c.symbol}_$now").put("symbol",c.symbol).put("side","LONG").put("category","linear")
                 .put("entry",entry).put("quantity",qty).put("notional_usdt",VOLUME_LONG_NOTIONAL_USDT)
                 .put("entry_fees",VOLUME_LONG_NOTIONAL_USDT*VOLUME_LONG_FEE_RATE).put("opened_at",now).put("last_price",c.entry)
-                .put("last_volume_ratio",c.volumeRatio).put("low_volume_hour_count",0).put("last_processed_hour",c.lastHourTime).put("is_open",true)
-            events+="لانگ آزمایشی باز شد: ${c.symbol} • ارزش ۲۰ دلار • حجم نسبی ${String.format(Locale.US,"%.2f",c.volumeRatio)}x • بدون سفارش واقعی"
+                .put("last_volume_ratio",c.volumeRatio).put("pullback_ratio",c.pullbackRatio).put("low_volume_hour_count",0).put("last_processed_hour",c.lastHourTime).put("is_open",true)
+            events+="لانگ آزمایشی باز شد: ${c.symbol} • ارزش ۲۰ دلار • حجم جهش ${String.format(Locale.US,"%.2f",c.volumeRatio)}x • پولبک ${String.format(Locale.US,"%.0f",c.pullbackRatio*100)}٪ • تأیید ۵دقیقه‌ای • بدون سفارش واقعی"
         }
     }else if(maxPositions==0)events+="موجودی کمتر از ۱۰۰ دلار است؛ ظرفیت موقعیت ۲۰دلاری وجود ندارد."
     writeVolumeLongTrades(context,trades)
@@ -1734,7 +1771,7 @@ private fun runVolumeLongCycle(context:Context,walletBalance:Double):List<String
         "موجودی مبنا: ${usd(walletBalance)} • سقف درگیری ۲۰٪: ${usd(walletBalance*0.20)}",
         "حداکثر موقعیت‌ها: $maxPositions × ۲۰ دلار • باز: ${opened.size} • ظرفیت باقی‌مانده: ${(maxPositions-opened.size).coerceAtLeast(0)}",
         "ارزش موقعیت‌های باز: ${usd(used)} • سود/زیان تحقق‌یافته: ${usd(pnl)}",
-        "ورود: فقط آلت‌کوین غیرمیم؛ نخستین کندل بسته‌شده ۱۵دقیقه‌ای سبز با حجم ≥۲ برابر میانگین ۲۰ کندل قبلی؛ بدون انتظار برای تأیید EMA.",
+        "ورود: جهش ۱۵دقیقه‌ای سبز با حجم ≥۲ برابر میانگین ۲۰ کندل؛ سپس پولبک ۳۰ تا ۶۰٪ با افت حجم؛ ورود فقط پس از کندل سبز بسته‌شده ۵دقیقه‌ای که سقف کندل قبلی را بشکند.",
         "خروج: دو کندل کامل یک‌ساعته متوالی با حجم کمتر از میانگین ۲۰ کندل قبلی؛ با بازگشت حجم، شمارش صفر می‌شود. قراردادهای سهام، کالا و میم‌کوین حذف‌اند.",
         "حد زیان هر موقعیت ۲۰ دلار ناخالص (۱۰۰٪ ارزش موقعیت) • شبیه‌سازی بدون اهرم • کارمزد جداگانه.",
         "فقط حساب آزمایشی؛ هیچ سفارش واقعی به LBank ارسال نمی‌شود."
@@ -2215,7 +2252,7 @@ private fun HunterScreen() {
             Card(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF142238)),shape=RoundedCornerShape(16.dp)){
                 Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
                     Text("لانگ هوشمند حجم • فقط آزمایشی",color=Color(0xFF4ADE80),fontWeight=FontWeight.Bold)
-                    Text("ورود با حجم ۱۵دقیقه‌ای ≥۲ برابر میانگین ۲۰ کندل و روند مثبت یک‌ساعته.",color=Color.White)
+                    Text("ورود: جهش ۱۵دقیقه‌ای با حجم ≥۲ برابر؛ انتظار پولبک ۳۰ تا ۶۰٪ با افت حجم؛ سپس تأیید کندل سبز ۵دقیقه‌ای.",color=Color.White)
                     Text("خروج پس از دو کندل کامل یک‌ساعته کم‌حجم؛ اگر حجم برگردد شمارش صفر می‌شود.",color=Color.White)
                     Text("هر موقعیت ۲۰ دلار • حداکثر درگیری ۲۰٪ موجودی • حد زیان هر موقعیت ۲۰ دلار ناخالص.",color=Color(0xFFFBBF24))
                 }
@@ -2332,7 +2369,7 @@ private fun HunterScreen() {
                         10 -> "حساب آزمایشی با سرمایه فرضی ۵۰۰ دلار؛ سیگنال‌های معتبر خودکار ثبت و با قیمت LBank پایش می‌شوند."
                         15 -> "بک‌تست اسکالپ فیوچرز با روند ۱۵ دقیقه، پولبک ۵ دقیقه و تأیید ورود ۱ دقیقه؛ فقط آزمایشی و بدون سفارش واقعی."
                         16 -> "مقایسه مستقل موتورهای فیوچرز، اسپات و میم‌کوین با داده تاریخی، کارمزد، لغزش و آزمون خارج از نمونه."
-                         17 -> "پایش آزمایشی لانگ با جهش حجم، روند مثبت و خروج پس از دو کندل یک‌ساعته کم‌حجم."
+                         17 -> "پایش آزمایشی لانگ: جهش حجم، پولبک ۳۰ تا ۶۰٪، تأیید برگشت در ۵ دقیقه و خروج با دو کندل یک‌ساعته کم‌حجم."
                         else -> "نماد هر ارز را وارد کن تا تکنیکال، اخبار مرتبط و رویدادهای نهنگ آن بررسی شود."
                     })
                     Spacer(Modifier.height(8.dp)); Text("با ورود به این بخش، داده‌ها خودکار دریافت می‌شوند؛ در صورت نیاز تازه‌سازی را بزن.",color=MaterialTheme.colorScheme.secondary)
