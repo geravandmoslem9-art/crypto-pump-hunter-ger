@@ -1644,13 +1644,7 @@ private fun writeVolumeLongTrades(context:Context,trades:List<JSONObject>){
 }
 private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
     val instruments=fetchMarketInstruments("linear")
-    // Only crypto altcoins: exclude Bitcoin, known meme coins, tokenized equities and commodities.
-    val memeCoins=setOf(
-        "DOGE","SHIB","PEPE","FLOKI","BONK","WIF","BRETT","BOME","MEME","TURBO","MOG","MEW",
-        "POPCAT","NEIRO","BABYDOGE","LUNC","ELON","SAMO","MYRO","PONKE","SLERF",
-        "COQ","CAT","WHY","WOJAK","DEGEN","ANDY","PENG","GIGA","FWOG","GOAT","PNUT","ACT",
-        "CHILLGUY","MOODENG","HIPPO","TRUMP","MAGA","FARTCOIN","USELESS","BAN","CHEEMS","PUMP"
-    )
+    // Include both established altcoins and meme coins; only Bitcoin and non-crypto/tokenized markets are excluded.
     val nonCryptoAssets=setOf(
         "BTC","TSLA","AAPL","AMZN","META","MSFT","NVDA","GOOGL","GOOG","COIN","MSTR","HOOD",
         "NFLX","AMD","INTC","BABA","ORCL","PLTR","TSM","AVGO","CRM","DIS","NKE","BA","JPM","SOXL","SOXS","SNDK","SKHYNIX","SPCX","TSLL","TQQQ","SQQQ","NVDL","NVDX","MSTU","MSTX","CONL","CONY","MUSTOCK","MINIMAX","KORU","RBLX","FTNT","INTU","ADBE","CSCO","QCOM","MU","TXN","IBM","SAP","UBER","LYFT","PYPL","SQ","SHOP","SNOW","CRWD","PANW","NOW","ABNB","CVX","XOM","PFE","MRNA","WMT","COST","KO","PEP","MCD","SBUX","TGT","HD","LOW","GE","HON","LMT","RTX","F","GM","RIVN","LCID","FSLR","PLUG",
@@ -1659,8 +1653,7 @@ private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
     )
     fun excludedBase(raw:String):Boolean{
         val base=raw.uppercase(Locale.US).trim()
-        val normalized=base.removePrefix("1000").removePrefix("10000")
-        return base in nonCryptoAssets || normalized in memeCoins ||
+        return base in nonCryptoAssets ||
             base.startsWith("STOCK") || base.startsWith("XAU") || base.startsWith("XAG")
     }
     val rows=dataList(lbankPost("/api/v3/market/tickers-full",JSONObject().put("category","linear")))
