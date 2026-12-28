@@ -1616,6 +1616,122 @@ private fun articleMatches(article: Article, terms: List<String>): Boolean =
 
 
 
+
+private const val VOLUME_LONG_PREFS = "volume_long_strategy_v1"
+private const val VOLUME_LONG_NOTIONAL_USDT = 20.0
+private const val VOLUME_LONG_MAX_EXPOSURE_FRACTION = 0.20
+private const val VOLUME_LONG_ENTRY_VOLUME_RATIO = 2.0
+private const val VOLUME_LONG_LOW_VOLUME_RATIO = 1.0
+private const val VOLUME_LONG_STOP_LOSS_USDT = 20.0
+private const val VOLUME_LONG_FEE_RATE = 0.0006
+private const val VOLUME_LONG_SLIPPAGE = 0.0005
+private const val VOLUME_LONG_WORK_NAME = "crypto_hunter_volume_long_paper"
+private data class VolumeLongCandidate(val symbol:String,val entry:Double,val volumeRatio:Double,val lastHourTime:Long)
+
+private fun readVolumeLongTrades(context:Context):MutableList<JSONObject>{
+    val raw=context.getSharedPreferences(VOLUME_LONG_PREFS,Context.MODE_PRIVATE).getString("trades","[]")?:"[]"
+    val arr=try{JSONArray(raw)}catch(_:Exception){JSONArray()}
+    val out=mutableListOf<JSONObject>()
+    for(i in 0 until arr.length())arr.optJSONObject(i)?.let{out.add(JSONObject(it.toString()))}
+    return out
+}
+private fun writeVolumeLongTrades(context:Context,trades:List<JSONObject>){
+    val arr=JSONArray();trades.forEach{arr.put(it)}
+    context.getSharedPreferences(VOLUME_LONG_PREFS,Context.MODE_PRIVATE).edit().putString("trades",arr.toString()).apply()
+}
+private fun findVolumeLongCandidates():List<VolumeLongCandidate>{
+    val instruments=fetchMarketInstruments("linear")
+    val rows=dataList(lbankPost("/api/v3/market/tickers-full",JSONObject().put("category","linear")))
+    val ranked=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.filter{row->
+        val raw=row.optString("s").ifBlank{row.optString("symbol")}
+        val instrument=instruments[compactSymbol(raw)]
+        instrument!=null&&instrument.online&&instrument.quoteCoin=="USDT"&&number(row,"u","turnover24","turnover")>=MIN_TURNOVER_USDT
+    }.sortedByDescending{number(it,"u","turnover24","turnover")}.take(35)
+    val found=mutableListOf<VolumeLongCandidate>()
+    for(ticker in ranked){
+        val raw=ticker.optString("s").ifBlank{ticker.optString("symbol")}
+        val symbol=instruments[compactSymbol(raw)]?.symbol?:lbankSymbol(raw,"linear")
+        try{
+            val m15=loadCandles(symbol,"15m","linear");val h1=loadCandles(symbol,"1h","linear")
+            if(m15.size<22||h1.size<52)continue
+            val latest15=m15.last();val avgVolume=m15.takeLast(21).dropLast(1).map{it.volume}.average()
+            val volumeRatio=if(avgVolume>0.0)latest15.volume/avgVolume else 0.0
+            val h1Closes=h1.map{it.close};val e20h=ema(h1Closes,20);val e50h=ema(h1Closes,50);val latestHour=h1.last()
+            val m15Closes=m15.map{it.close};val e20m=ema(m15Closes,20)
+            val positive=e20h>e50h&&latestHour.close>e20h&&latestHour.close>latestHour.open&&latest15.close>e20m&&latest15.close>latest15.open
+            if(volumeRatio>=VOLUME_LONG_ENTRY_VOLUME_RATIO&&positive&&latest15.close>0.0)
+                found+=VolumeLongCandidate(symbol,latest15.close,volumeRatio,latestHour.time)
+        }catch(_:Exception){/* unavailable data is not an entry signal */}
+    }
+    return found.sortedByDescending{it.volumeRatio}
+}
+private fun runVolumeLongCycle(context:Context,walletBalance:Double):List<String>{
+    require(walletBalance.isFinite()&&walletBalance>0.0){"موجودی کیف پول باید عددی مثبت باشد."}
+    val trades=readVolumeLongTrades(context);val events=mutableListOf<String>()
+    for(trade in trades.filter{it.optBoolean("is_open",false)}){
+        val symbol=trade.optString("symbol")
+        try{
+            val hourly=loadCandles(symbol,"1h","linear");if(hourly.size<22)continue
+            val last=hourly.last();val avg=hourly.takeLast(21).dropLast(1).map{it.volume}.average()
+            val ratio=if(avg>0.0)last.volume/avg else 0.0
+            val entry=trade.optDouble("entry",0.0);val qty=trade.optDouble("quantity",0.0);val entryFees=trade.optDouble("entry_fees",0.0)
+            var low=trade.optInt("low_volume_hour_count",0);var processed=trade.optLong("last_processed_hour",0L)
+            if(last.time>processed){low=if(ratio<VOLUME_LONG_LOW_VOLUME_RATIO)low+1 else 0;processed=last.time}
+            val exitFill=last.close*(1.0-VOLUME_LONG_SLIPPAGE)
+            val net=(exitFill-entry)*qty-entryFees-exitFill*qty*VOLUME_LONG_FEE_RATE
+            val stop=net<=-VOLUME_LONG_STOP_LOSS_USDT;val exit=low>=2
+            trade.put("last_price",last.close).put("last_volume_ratio",ratio).put("low_volume_hour_count",low).put("last_processed_hour",processed)
+            if(stop||exit){
+                val reason=if(stop)"سقف زیان ۲۰ دلار" else "افت حجم در دو کندل بسته‌شده یک‌ساعته"
+                trade.put("is_open",false).put("exit_price",exitFill).put("exit_time",System.currentTimeMillis()).put("exit_reason",reason).put("net_pnl_usdt",net)
+                events+="بسته شد: $symbol • $reason • نتیجه خالص تقریبی ${usd(net)}"
+            }else events+="نگهداری: $symbol • حجم یک‌ساعته ${String.format(Locale.US,"%.2f",ratio)}x • شمارش کم‌حجمی $low/2"
+        }catch(e:Exception){events+="داده $symbol در دسترس نبود؛ موقعیت باز باقی ماند: ${describeNetworkError(e)}"}
+    }
+    val maxPositions=((walletBalance*VOLUME_LONG_MAX_EXPOSURE_FRACTION)/VOLUME_LONG_NOTIONAL_USDT).toInt().coerceAtLeast(0)
+    val slots=(maxPositions-trades.count{it.optBoolean("is_open",false)}).coerceAtLeast(0)
+    if(slots>0){
+        val candidates=findVolumeLongCandidates()
+        val openSymbols=trades.filter{it.optBoolean("is_open",false)}.map{it.optString("symbol")}.toSet()
+        candidates.filter{it.symbol !in openSymbols}.take(slots).forEach{c->
+            val entry=c.entry*(1.0+VOLUME_LONG_SLIPPAGE);val qty=VOLUME_LONG_NOTIONAL_USDT/entry;val now=System.currentTimeMillis()
+            trades+=JSONObject().put("id","volume_long_${c.symbol}_$now").put("symbol",c.symbol).put("side","LONG").put("category","linear")
+                .put("entry",entry).put("quantity",qty).put("notional_usdt",VOLUME_LONG_NOTIONAL_USDT)
+                .put("entry_fees",VOLUME_LONG_NOTIONAL_USDT*VOLUME_LONG_FEE_RATE).put("opened_at",now).put("last_price",c.entry)
+                .put("last_volume_ratio",c.volumeRatio).put("low_volume_hour_count",0).put("last_processed_hour",c.lastHourTime).put("is_open",true)
+            events+="لانگ آزمایشی باز شد: ${c.symbol} • ارزش ۲۰ دلار • حجم نسبی ${String.format(Locale.US,"%.2f",c.volumeRatio)}x • بدون سفارش واقعی"
+        }
+    }else if(maxPositions==0)events+="موجودی کمتر از ۱۰۰ دلار است؛ ظرفیت موقعیت ۲۰دلاری وجود ندارد."
+    writeVolumeLongTrades(context,trades)
+    val opened=trades.filter{it.optBoolean("is_open",false)};val closed=trades.filter{!it.optBoolean("is_open",true)}
+    val used=opened.sumOf{it.optDouble("notional_usdt",0.0)};val pnl=closed.sumOf{it.optDouble("net_pnl_usdt",0.0)}
+    return listOf(
+        "لانگ هوشمند حجم • اجرای آزمایشی",
+        "موجودی مبنا: ${usd(walletBalance)} • سقف درگیری ۲۰٪: ${usd(walletBalance*0.20)}",
+        "حداکثر موقعیت‌ها: $maxPositions × ۲۰ دلار • باز: ${opened.size} • ظرفیت باقی‌مانده: ${(maxPositions-opened.size).coerceAtLeast(0)}",
+        "ارزش موقعیت‌های باز: ${usd(used)} • سود/زیان تحقق‌یافته: ${usd(pnl)}",
+        "ورود: حجم ۱۵دقیقه‌ای ≥۲ برابر میانگین ۲۰ کندل قبلی + روند صعودی یک‌ساعته و کندل مثبت.",
+        "خروج: حجم یک‌ساعته زیر میانگین ۲۰ کندل؛ پس از دو کندل کامل متوالی خروج می‌کند. بازگشت حجم، شمارش را صفر می‌کند.",
+        "حد زیان هر موقعیت ۲۰ دلار ناخالص (۱۰۰٪ ارزش موقعیت) • شبیه‌سازی بدون اهرم • کارمزد جداگانه.",
+        "فقط حساب آزمایشی؛ هیچ سفارش واقعی به LBank ارسال نمی‌شود."
+    )+events+opened.map{"${it.optString("symbol")} • ورود ${fmt(it.optDouble("entry",0.0))} • قیمت ${fmt(it.optDouble("last_price",0.0))} • حجم ${String.format(Locale.US,"%.2f",it.optDouble("last_volume_ratio",0.0))}x • افت حجم ${it.optInt("low_volume_hour_count")}/2"}
+}
+private fun scheduleVolumeLongMonitoring(context:Context,enabled:Boolean){
+    val manager=WorkManager.getInstance(context.applicationContext)
+    if(!enabled){manager.cancelUniqueWork(VOLUME_LONG_WORK_NAME);return}
+    val constraints=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+    val request=PeriodicWorkRequestBuilder<VolumeLongWorker>(15,TimeUnit.MINUTES).setConstraints(constraints).build()
+    manager.enqueueUniquePeriodicWork(VOLUME_LONG_WORK_NAME,ExistingPeriodicWorkPolicy.UPDATE,request)
+}
+class VolumeLongWorker(appContext:Context,params:WorkerParameters):CoroutineWorker(appContext,params){
+    override suspend fun doWork():Result{
+        val prefs=applicationContext.getSharedPreferences(VOLUME_LONG_PREFS,Context.MODE_PRIVATE)
+        if(!prefs.getBoolean("enabled",false))return Result.success()
+        val wallet=prefs.getString("wallet_balance","1000")?.toDoubleOrNull()?:1000.0
+        return try{withContext(Dispatchers.IO){runVolumeLongCycle(applicationContext,wallet)};Result.success()}catch(_:Exception){Result.retry()}
+    }
+}
+
 private const val SMART_ALERT_CHANNEL = "crypto_hunter_smart_alerts"
 private fun ensureSmartAlertChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1711,13 +1827,15 @@ class MainActivity : ComponentActivity() {
         ensureSmartAlertChannel(this)
         val enabled = getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)
         scheduleSmartAlertMonitoring(this, enabled)
+        val volumeEnabled = getSharedPreferences(VOLUME_LONG_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
+        scheduleVolumeLongMonitoring(this, volumeEnabled)
         setContent { MaterialTheme(colorScheme = hunterColorScheme()) { HunterScreen() } }
     }
 }
 
 @Composable
 private fun HunterScreen() {
-    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست")
+    val tabs = listOf("فیوچرز","اسپات","اخبار افراد","اخبار بازار","اخبار پروژه‌ها","اخبار فوری","خریدهای بزرگ","LBank","DEX","تحلیل ارز","Paper Trading","بک‌تست","منابع داده","مشتقات و فاندینگ","نمودار حرفه‌ای","آزمایشگاه استراتژی","آزمایشگاه بک‌تست","لانگ هوشمند حجم")
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var timeframe by remember { mutableStateOf("15m") }
@@ -1732,6 +1850,8 @@ private fun HunterScreen() {
     var marketModel by remember { mutableStateOf("futures") }
     var autoRefresh by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var smartAlerts by remember { mutableStateOf(context.getSharedPreferences("smart_alert_settings", Context.MODE_PRIVATE).getBoolean("enabled", false)) }
+    var volumeWalletInput by remember { mutableStateOf(context.getSharedPreferences(VOLUME_LONG_PREFS, Context.MODE_PRIVATE).getString("wallet_balance", "1000") ?: "1000") }
+    var volumeLongEnabled by remember { mutableStateOf(context.getSharedPreferences(VOLUME_LONG_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)) }
     var backendUrl by remember { mutableStateOf(context.getSharedPreferences("backend_settings", Context.MODE_PRIVATE).getString("base_url", "https://crypto-hunter-api-production.up.railway.app") ?: "https://crypto-hunter-api-production.up.railway.app") }
     var lastUpdated by remember { mutableStateOf("هنوز به‌روزرسانی نشده") }
     val cachedLines = remember { mutableStateMapOf<Int, List<String>>() }
@@ -1798,6 +1918,7 @@ private fun HunterScreen() {
                         11 -> runStrategyBacktest(backtestSymbol, backtestCategory, backtestTimeframe, backtestLimit)
                         15 -> runMultiTimeframeScalpBacktest(backendUrl, backtestSymbol)
                         16 -> runMarketModelBacktestLines(backendUrl, backtestSymbol, marketModel)
+                        17 -> runVolumeLongCycle(context, volumeWalletInput.toDoubleOrNull() ?: 1000.0)
                         12 -> fetchBackendSourceLines(backendUrl)
                         13 -> fetchBackendDerivativesLines(backendUrl, symbolInput)
                         14 -> {
@@ -1850,8 +1971,8 @@ private fun HunterScreen() {
             }
         }
     }
-    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8))
-    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈")
+    val sectionColors = listOf(Color(0xFF2DD4BF),Color(0xFF60A5FA),Color(0xFFA78BFA),Color(0xFFFBBF24),Color(0xFFF472B6),Color(0xFFFB7185),Color(0xFF4ADE80),Color(0xFF22D3EE),Color(0xFFA78BFA),Color(0xFF38BDF8),Color(0xFF14B8A6),Color(0xFFFB923C),Color(0xFF94A3B8),Color(0xFFEAB308),Color(0xFF2DD4BF),Color(0xFFFB7185),Color(0xFF38BDF8),Color(0xFF4ADE80))
+    val sectionIcons = listOf("↗","◈","♟","◉","◇","⚡","🐋","▦","◎","⌕","▤","▥","⚙","⇄","▥","◷","📈","🚀")
     Column(Modifier.fillMaxSize().background(Color(0xFF080F1D))) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF101A2B)).padding(16.dp)) {
             Text("AI CRYPTO HUNTER",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary)
@@ -1876,7 +1997,8 @@ private fun HunterScreen() {
                         "بازار و تحلیل" to listOf(0,1,9,14,13,11,10),
                         "اخبار و جریان سرمایه" to listOf(2,3,4,5,6),
                         "صرافی و منابع داده" to listOf(7,8,12),
-                        "آزمایش و ارزیابی" to listOf(16,15,11)
+                        "آزمایش و ارزیابی" to listOf(16,15,11),
+                        "مدیریت موقعیت" to listOf(17)
                     )
                     menuGroups.forEach { group ->
                         Text(group.first, Modifier.padding(start=16.dp, top=10.dp, bottom=4.dp), color=Color(0xFF94A3B8), fontSize=11.sp, fontWeight=FontWeight.Bold)
@@ -1924,7 +2046,7 @@ private fun HunterScreen() {
                 }
             }
             Column(Modifier.weight(1f)) {
-                Text(tabs[tab],color=sectionColors[tab.coerceIn(0,14)],fontWeight=FontWeight.Bold)
+                Text(tabs[tab],color=sectionColors[tab.coerceIn(sectionColors.indices)],fontWeight=FontWeight.Bold)
                 Text("بخش انتخاب‌شده",color=Color(0xFF94A3B8),fontSize=10.sp)
             }
             Text(if(busy) "SYNC" else "LIVE",color=if(busy) Color(0xFFFBBF24) else Color(0xFF34D399),fontWeight=FontWeight.Bold,fontSize=10.sp)
@@ -2062,6 +2184,47 @@ private fun HunterScreen() {
             Text("نتیجه از سرور Railway و داده تاریخی LBank دریافت می‌شود. هیچ سفارش واقعی ارسال نمی‌شود.",
                 Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary)
+        }
+        if (tab == 17) {
+            val wallet=volumeWalletInput.toDoubleOrNull()?:0.0
+            val maxPositions=if(wallet>0.0)(wallet*0.20/20.0).toInt() else 0
+            Card(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF142238)),shape=RoundedCornerShape(16.dp)){
+                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                    Text("لانگ هوشمند حجم • فقط آزمایشی",color=Color(0xFF4ADE80),fontWeight=FontWeight.Bold)
+                    Text("ورود با حجم ۱۵دقیقه‌ای ≥۲ برابر میانگین ۲۰ کندل و روند مثبت یک‌ساعته.",color=Color.White)
+                    Text("خروج پس از دو کندل کامل یک‌ساعته کم‌حجم؛ اگر حجم برگردد شمارش صفر می‌شود.",color=Color.White)
+                    Text("هر موقعیت ۲۰ دلار • حداکثر درگیری ۲۰٪ موجودی • حد زیان هر موقعیت ۲۰ دلار ناخالص.",color=Color(0xFFFBBF24))
+                }
+            }
+            OutlinedTextField(value=volumeWalletInput,onValueChange={volumeWalletInput=it.filter{c->c.isDigit()||c=='.'}},
+                modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true,label={Text("موجودی مبنا به USDT")})
+            Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),horizontalArrangement=Arrangement.SpaceBetween){
+                Text("سقف تعداد موقعیت: $maxPositions × ۲۰ دلار",color=Color(0xFF4ADE80),fontWeight=FontWeight.Bold)
+                Text("سقف سرمایه: ${usd(wallet*0.20)}",color=Color.White)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("پایش خودکار آزمایشی",color=Color.White,fontWeight=FontWeight.Bold)
+                    Text("بررسی دوره‌ای ۱۵دقیقه‌ای؛ خروج بر پایه کندل بسته‌شده ۱ساعته",color=Color(0xFF94A3B8),fontSize=10.sp)
+                }
+                Switch(checked=volumeLongEnabled,onCheckedChange={enabled->
+                    val valid=volumeWalletInput.toDoubleOrNull()?.let{it>0.0}?:false
+                    if(enabled&&!valid)status="موجودی معتبر وارد کن." else {
+                        volumeLongEnabled=enabled
+                        context.getSharedPreferences(VOLUME_LONG_PREFS,Context.MODE_PRIVATE).edit().putBoolean("enabled",enabled).putString("wallet_balance",volumeWalletInput).apply()
+                        scheduleVolumeLongMonitoring(context,enabled)
+                        status=if(enabled)"پایش آزمایشی لانگ حجم فعال شد." else "پایش آزمایشی متوقف شد."
+                    }
+                })
+            }
+            Button(onClick={
+                context.getSharedPreferences(VOLUME_LONG_PREFS,Context.MODE_PRIVATE).edit().putString("wallet_balance",volumeWalletInput).apply()
+                lines=emptyList();refresh()
+            },enabled=!busy&&maxPositions>0,modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp)){
+                Text(if(busy)"در حال اسکن..." else "اجرای چرخه و بررسی موقعیت‌ها")
+            }
+            Text("۱۰۰۰ دلار = حداکثر ۱۰ موقعیت؛ ۲۰۰۰ دلار = حداکثر ۲۰ موقعیت. هر موقعیت ۲۰ دلار. سفارش واقعی ارسال نمی‌شود.",
+                Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
         }
         if (tab == 15) {
             OutlinedTextField(value = backtestSymbol, onValueChange = { backtestSymbol = it.uppercase(Locale.US) },
